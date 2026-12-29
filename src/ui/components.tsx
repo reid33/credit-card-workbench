@@ -10,7 +10,7 @@ export const cn = (...classes: Array<string | false | undefined>) => classes.fil
 
 export function Button({ children, variant = 'primary', className, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'soft' | 'secondary' | 'ghost' | 'danger' }) {
   const styles = { primary: 'bg-brand text-white hover:bg-brand/90 shadow-sm', soft: 'bg-brand/10 text-brand hover:bg-brand/15', secondary: 'border border-slate-200 bg-slate-50 text-ink hover:border-brand hover:text-brand', ghost: 'text-slate-600 hover:bg-slate-100', danger: 'bg-red-50 text-red-600 hover:bg-red-100' };
-  return <button className={cn('inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50', styles[variant], className)} {...props}>{children}</button>;
+  return <button className={cn('inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold transition-all duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100', styles[variant], className)} {...props}>{children}</button>;
 }
 
 export function Badge({ children, tone = 'slate' }: { children: ReactNode; tone?: 'slate' | 'blue' | 'green' | 'amber' | 'red' | 'purple' }) {
@@ -35,8 +35,16 @@ export function Modal({ title, onClose, children, wide = false }: { title: strin
     panel.current?.focus();
     return () => { if (previous instanceof HTMLElement) previous.focus({ preventScroll: true }); };
   }, []);
-  return <div data-private={hidden} className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm">
-    <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={heading} tabIndex={-1}
+  return <div
+    data-private={hidden}
+    className="modal-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm"
+  >
+    <div
+      ref={panel}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={heading}
+      tabIndex={-1}
       onKeyDown={event => {
         if (event.key === 'Escape') { event.stopPropagation(); onClose(); }
         if (event.key !== 'Tab') return;
@@ -44,9 +52,9 @@ export function Modal({ title, onClose, children, wide = false }: { title: strin
         const first = items[0], last = items[items.length - 1];
         if (event.shiftKey && (event.target === first || event.target === panel.current)) { event.preventDefault(); last?.focus(); }
         if (!event.shiftKey && event.target === last) { event.preventDefault(); first?.focus(); }
-      }} className={cn('max-h-[92vh] w-full overflow-auto rounded-2xl bg-white p-5 shadow-lg sm:p-6', wide ? 'max-w-3xl' : 'max-w-lg')}>
+      }} className={cn('modal-panel-enter max-h-[92vh] w-full overflow-auto rounded-2xl bg-white p-5 shadow-lg sm:p-6', wide ? 'max-w-3xl' : 'max-w-lg')}>
       <div className="mb-5 flex items-center justify-between"><h3 id={heading} className="text-lg font-extrabold text-ink">{title}</h3>
-        <button aria-label="关闭" onClick={onClose} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={19} /></button></div>{children}
+        <button aria-label="关闭" onClick={onClose} className="rounded-lg p-2 text-slate-500 transition-colors duration-150 hover:bg-slate-100"><X size={19} /></button></div>{children}
     </div></div>;
 }
 

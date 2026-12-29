@@ -3,6 +3,7 @@ import { ArrowRightLeft, Sparkles } from 'lucide-react';
 import { MOBILE_2027, parseMoneyToCents, PULSE_CLASSIC, recommendCards, scenarioMatrix, SCENE_KEYS, SCENES,
   type Bonus, type Purchase, type RewardPlan, type Scene } from '../domain';
 import { Badge, Button, CardSurface, cn, Field, inputClass, Progress, SectionHeading, TableWrap } from './components';
+import { AnimatedMoney } from './AnimatedMoney';
 import { CardEntry, cents, field, NumberInput } from './CardEntry';
 import { ManualExpense } from './CategoryTools';
 import { useLedger } from './context';
@@ -64,7 +65,7 @@ function QuoteDetail({ quote, book }: { quote: Quote; book: () => void }) {
   return <div className="space-y-4">
     <div className="rounded-2xl bg-navy p-5 text-white shadow-card">
       <div className="flex flex-wrap justify-between gap-2 text-sm font-bold"><span className="flex items-center gap-2"><Sparkles size={17} />{quote.netCents < 0 ? '损失较低' : '首选'} · {quote.name}</span><span>{rate(quote.netRate)}</span></div>
-      <p className="my-4 break-all text-3xl font-black">{formatCents(quote.netCents, true)}</p>
+      <p className="my-4 break-all text-3xl font-black"><AnimatedMoney cents={quote.netCents} signed /></p>
       <div className="grid grid-cols-2 gap-3 border-t border-white/20 pt-4 text-xs sm:grid-cols-4">
         {([['返现', quote.grossRmbCents], ['可兑积分', quote.pointsCents], ['通道费', -quote.feeRmbCents], ['外币成本', -quote.fxCostCents]] as const).map(([label, amount]) =>
           <div key={label}>{label}<b className="mt-1 block break-all text-sm">{formatCents(amount, true)}</b></div>)}

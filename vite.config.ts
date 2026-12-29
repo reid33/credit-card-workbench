@@ -12,6 +12,7 @@ export default defineConfig({
           charts: ['recharts'],
           spreadsheet: ['xlsx'],
           icons: ['lucide-react'],
+          motion: ['motion', '@number-flow/react'],
         },
       },
     },

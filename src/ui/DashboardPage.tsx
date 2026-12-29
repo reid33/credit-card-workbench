@@ -19,6 +19,7 @@ import {
   wealthAttribution,
 } from '../domain';
 import { Badge, CardSurface } from './components';
+import { AnimatedMoney } from './AnimatedMoney';
 import { AnnualFeeBanner } from './CardDetailPanel';
 import { probeLocalDisk } from '../storage';
 import { useLedger } from './context';
@@ -237,8 +238,8 @@ export function DashboardPage() {
                 <span>Private Wealth Overview · {currentMonth}</span>
               </div>
               <h1 className="mt-2 text-sm font-medium text-slate-300">家庭净资产</h1>
-              <p className="mt-2 text-4xl font-extrabold tracking-tight tabular-nums sm:text-[42px]">
-                {formatCents(assetReport.netWorthCents)}
+              <p className="mt-2 text-3xl font-extrabold tracking-tight tabular-nums sm:text-4xl lg:text-[42px]">
+                <AnimatedMoney cents={assetReport.netWorthCents} />
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-2.5 text-sm">
                 {monthlyDelta !== null ? (
@@ -496,7 +497,7 @@ export function DashboardPage() {
             </button>
           </div>
           <p className="mt-2.5 text-2xl font-extrabold tracking-tight text-[#152334] tabular-nums">
-            {formatCents(displayedExpenseCents)}
+            <AnimatedMoney cents={displayedExpenseCents} />
           </p>
           <p className="mt-1.5 text-xs text-[#596779]">已自动剔除单位垫付</p>
         </CardSurface>

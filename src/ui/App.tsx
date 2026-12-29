@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
+import { domLayout, LayoutGroup, LazyMotion, m, MotionConfig } from 'motion/react';
 import { IndexedDbRepository, type StorageMode } from '../storage';
 import { generateTasks, type LedgerData } from '../domain';
 import { DEMO_DATA, emptyLedger } from '../storage/demoData';
@@ -33,11 +34,31 @@ const dataTabs = { '/import': '多平台采集与导入', '/import?tab=backup': 
 function SectionTabs({ tabs, title }: { tabs: Record<string, string>; title: string }) {
   const { pathname } = useLocation();
   const [params] = useSearchParams();
+  const groupId = useId();
   const requested = `${pathname}?tab=${params.get('tab')}`;
   const active = tabs[requested] ? requested : pathname;
-  return <nav className="section-tabs" aria-label={title}>
-    {Object.entries(tabs).map(([to, label]) => <Link key={to} to={to} aria-current={to === active ? 'page' : undefined}>{label}</Link>)}
-  </nav>;
+  return (
+    <LayoutGroup id={groupId}>
+      <nav className="section-tabs" aria-label={title}>
+        {Object.entries(tabs).map(([to, label]) => {
+          const isActive = to === active;
+          return (
+            <Link key={to} to={to} aria-current={isActive ? 'page' : undefined} className="relative">
+              {isActive && (
+                <m.span
+                  layoutId="section-tab-pill"
+                  aria-hidden="true"
+                  transition={{ type: 'spring', stiffness: 520, damping: 38, mass: 0.7 }}
+                  className="absolute inset-0 rounded-[9px] bg-[#101D2E]"
+                />
+              )}
+              <span className="relative z-10">{label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+    </LayoutGroup>
+  );
 }
 
 function FinanceCenter() {
@@ -98,10 +119,16 @@ export function App() {
     savePrivacy(!hidden);
     setHidden(!hidden);
   }
-  return <PrivacyContext.Provider value={hidden}><HashRouter>
-    <ScrollToTop />
-    <Workspace key={mode} mode={mode} onModeChange={setMode} onPrivacy={togglePrivacy} />
-  </HashRouter></PrivacyContext.Provider>;
+  return (
+    <MotionConfig reducedMotion="user">
+      <LazyMotion features={domLayout}>
+        <PrivacyContext.Provider value={hidden}><HashRouter>
+          <ScrollToTop />
+          <Workspace key={mode} mode={mode} onModeChange={setMode} onPrivacy={togglePrivacy} />
+        </HashRouter></PrivacyContext.Provider>
+      </LazyMotion>
+    </MotionConfig>
+  );
 }
 
 function Workspace({ mode, onModeChange, onPrivacy }: { mode: StorageMode; onModeChange: (mode: StorageMode) => void; onPrivacy: () => void }) {

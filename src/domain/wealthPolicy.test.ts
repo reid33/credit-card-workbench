@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEMO_DATA, DEMO_MONTH } from '../storage/demoData';
-import { analyzeAssets, withCurrentSnapshot } from './assets';
-import { familyCashFlow } from './accounts';
+import { analyzeAssets, toCnyCents, withCurrentSnapshot } from './assets';
+import { accountBalance, familyCashFlow } from './accounts';
 import { EMPTY_LEDGER } from './types';
 import { analyzePolicy, validatePolicy, wealthAttribution } from './wealthPolicy';
 
@@ -10,6 +10,24 @@ const stock = { ...DEMO_DATA.assets![3], costCents: 10000, marketValueCents: 100
 const old = withCurrentSnapshot({ ...EMPTY_LEDGER, assets: [stock] }, '2026-11');
 
 describe('wealth attribution', () => {
+  it('includes month-end bank balances exactly once across all 24 demo snapshots and bridges December without a discontinuity', () => {
+    const history = DEMO_DATA.netWorthSnapshots!;
+    expect(history).toHaveLength(24);
+    for (const [index, point] of history.entries()) {
+      const banks = DEMO_DATA.bankAccounts!.reduce((sum, row) => sum + accountBalance(DEMO_DATA, row.id, `${point.month}-31`), 0);
+      const market = point.investments!.reduce((sum, item) => sum + toCnyCents(item.marketValueCents, item.currency), 0);
+      expect(point.totalAssetsCents).toBe(banks + 3112000 + market);
+      expect(point.totalLiabilitiesCents).toBeGreaterThanOrEqual(0);
+      expect(point.netWorthCents).toBe(point.totalAssetsCents - point.totalLiabilitiesCents);
+      if (index) {
+        const change = point.netWorthCents - history[index - 1].netWorthCents;
+        expect(change).toBeGreaterThan(0);
+        expect(change).toBeLessThan(2200000);
+      }
+    }
+    expect(wealthAttribution(DEMO_DATA, DEMO_MONTH).unexplainedCents).toBe(0);
+  });
+
   it('counts matched foreign holdings at constant cost, keeping new money in the residual', () => {
     const assets = [{ ...stock, marketValueCents: 9900 }, { ...stock, id: 'added' }];
     expect(wealthAttribution({ ...old, assets }, DEMO_MONTH)).toEqual({ openingCents: 72000, closingCents: 143280,

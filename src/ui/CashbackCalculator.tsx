@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ArrowRightLeft, Sparkles } from 'lucide-react';
-import { formatCents, MOBILE_2027, parseMoneyToCents, PULSE_CLASSIC, recommendCards, scenarioMatrix, SCENE_KEYS, SCENES,
+import { MOBILE_2027, parseMoneyToCents, PULSE_CLASSIC, recommendCards, scenarioMatrix, SCENE_KEYS, SCENES,
   type Bonus, type Purchase, type RewardPlan, type Scene } from '../domain';
 import { Badge, Button, CardSurface, cn, Field, inputClass, Progress, SectionHeading, TableWrap } from './components';
 import { CardEntry, cents, field, NumberInput } from './CardEntry';
@@ -8,7 +8,7 @@ import { ManualExpense } from './CategoryTools';
 import { useLedger } from './context';
 
 const channels = ['扫码支付', '电子钱包', '感应支付', '直接刷卡'] as const;
-const hk = (cents: number) => formatCents(cents).replace('¥', 'HK$');
+import { usePrivacy } from './privacy';
 const rate = (value: number) => `${(value * 100).toFixed(2)}%`;
 const sceneOptions = SCENE_KEYS.map(key => <option key={key} value={key}>{SCENES[key].label}</option>);
 type Quote = ReturnType<typeof recommendCards>['ranking'][number];
@@ -59,8 +59,10 @@ function PlanEditor({ close }: { close: () => void }) {
 }
 
 function QuoteDetail({ quote, book }: { quote: Quote; book: () => void }) {
+  const { formatCents } = usePrivacy();
+  const hk = (cents: number) => formatCents(cents).replace('¥', 'HK$');
   return <div className="space-y-4">
-    <div className="rounded-2xl bg-gradient-to-br from-[#172d72] to-[#546ce1] p-5 text-white shadow-card">
+    <div className="rounded-2xl bg-navy p-5 text-white shadow-card">
       <div className="flex flex-wrap justify-between gap-2 text-sm font-bold"><span className="flex items-center gap-2"><Sparkles size={17} />{quote.netCents < 0 ? '损失较低' : '首选'} · {quote.name}</span><span>{rate(quote.netRate)}</span></div>
       <p className="my-4 break-all text-3xl font-black">{formatCents(quote.netCents, true)}</p>
       <div className="grid grid-cols-2 gap-3 border-t border-white/20 pt-4 text-xs sm:grid-cols-4">
@@ -84,6 +86,8 @@ function QuoteDetail({ quote, book }: { quote: Quote; book: () => void }) {
 }
 
 export function CashbackCalculator() {
+  const { formatCents, text } = usePrivacy();
+  const hk = (cents: number) => formatCents(cents).replace('¥', 'HK$');
   const { data, repository } = useLedger();
   const today = repository.today;
   const [amount, setAmount] = useState('80');
@@ -112,7 +116,7 @@ export function CashbackCalculator() {
           setScene(row.scene); setCurrency(row.currency); setChannel(row.channel); setAmount(String(row.amountCents / 100)); setFx('0.92');
         }}>{row.label} ↘<span className="mt-1 block text-xs font-normal text-slate-500">{row.channel} · {row.currency === 'HKD' ? hk(row.amountCents) : formatCents(row.amountCents)}</span></button></td>
         <td className="font-bold">{row.first?.name ?? '—'}</td><td className={cn('font-black', row.first?.netCents < 0 ? 'text-red-700' : 'text-emerald-700')}>{row.first ? rate(row.first.netRate) : '—'}</td>
-        <td>{row.backup?.name ?? '—'}</td><td className="max-w-48 text-xs text-amber-800">{row.pitfall}</td>
+        <td>{row.backup?.name ?? '—'}</td><td className="max-w-48 text-xs text-amber-800">{text(row.pitfall)}</td>
       </tr>)}</tbody></table></TableWrap>
       {active.length !== matrix[0].ranking.length && <p className="mt-3 text-xs text-amber-700">{active.length - matrix[0].ranking.length} 张卡尚未设置规则，暂未参与推荐。</p>}
     </CardSurface>
@@ -134,7 +138,7 @@ export function CashbackCalculator() {
           {result.ranking.map(row => <div key={row.card.id} className="mt-3 border-t border-slate-100 pt-3 text-sm">
             <div className="flex flex-wrap items-center gap-2"><b>{row.name}</b>{row === best && <Badge tone="green">净收益最高</Badge>}
               <b className={cn('ml-auto', row.netCents < 0 && 'text-red-700')}>{formatCents(row.netCents, true)}</b></div>
-            <p className="mt-1 text-xs leading-5 text-slate-500">{row.reasons.join(' · ') || '满足条件，按净收益排序'} · 费用 {formatCents(row.feeRmbCents + row.fxCostCents)}</p>
+            <p className="mt-1 text-xs leading-5 text-slate-500">{text(row.reasons.join(' · ')) || '满足条件，按净收益排序'} · 费用 {formatCents(row.feeRmbCents + row.fxCostCents)}</p>
           </div>)}
         </CardSurface>}
       </div>

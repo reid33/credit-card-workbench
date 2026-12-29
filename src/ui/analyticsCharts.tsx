@@ -3,19 +3,21 @@ import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
 import {
   Area, Bar, CartesianGrid, Cell, ComposedChart, Line, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { CATEGORIES, compareSpending, formatCents, type Card, type Category, type SpendingAnalysis } from '../domain';
+import { CATEGORIES, compareSpending, type Card, type Category, type SpendingAnalysis } from '../domain';
+import { usePrivacy } from './privacy';
 import { cn } from './components';
 
 export const colors: Record<Category, string> = {
-  餐饮: '#ef8461', 出行交通: '#0f9e9a', 购物: '#4861db', 住宿旅行: '#8462d6',
-  订阅数码: '#279adc', 医疗教育: '#14a873', 家庭人情: '#d75b90', 其他: '#8493aa',
+  餐饮: '#bc895b', 出行交通: '#087b68', 购物: '#2157a5', 住宿旅行: '#796f99',
+  订阅数码: '#507f9e', 医疗教育: '#60a697', 家庭人情: '#ae7b88', 其他: '#8493aa',
 };
-const brand = '#3f56d4';
+const brand = '#2157a5';
 export const percent = (share: number) => `${(share * 100).toFixed(1)}%`;
 type Instrument = Pick<Card, 'id' | 'cardName' | 'last4' | 'status' | 'themeColor'>;
 export const cardLabel = (card?: Instrument) => card ? `${card.cardName} · ${card.last4}${card.status === 'archived' ? '（归档）' : ''}` : '未知卡片';
 
 export function Change({ value }: { value: SpendingAnalysis['comparison'] }) {
+  const { formatCents } = usePrivacy();
   const { changeRate, changeCents } = value;
   const Icon = changeCents > 0 ? ArrowUpRight : changeCents < 0 ? ArrowDownRight : Minus;
   return <span className={cn('change-badge', changeCents > 0 ? 'increase' : changeCents < 0 ? 'decrease' : '')}
@@ -33,6 +35,7 @@ export function Meter({ share, color = brand }: { share: number; color?: string 
 type Point = SpendingAnalysis['large']['months'][number] & { previousKey?: string; previousCents?: number | null };
 
 function PointTooltip({ point }: { point: Point }) {
+  const { formatCents } = usePrivacy();
   const { key, count, amountCents, share, previousCents, previousKey, composition } = point;
   const delta = previousCents == null ? undefined : compareSpending(amountCents, previousCents);
   return <div className="insight-tooltip">
@@ -50,9 +53,6 @@ function PointTooltip({ point }: { point: Point }) {
 }
 
 export const tick = { fill: '#73819a', fontSize: 11 };
-export function moneyTick(cents: number) {
-  return Math.abs(cents) >= 1000000 ? `¥${Number((cents / 1000000).toFixed(1))}万` : `¥${cents / 100}`;
-}
 
 interface PlotProps {
   series: Point[]; stacked?: boolean; color?: string; onMonth?: (month: string) => void;
@@ -65,6 +65,7 @@ export function SpendingChart(props: PlotProps) {
 // ResponsiveContainer injects the measured dimensions. Use the same linear
 // scale for both series; only axis/tooltip labels convert fen to yuan.
 export function SpendingPlot({ series, stacked, color = brand, onMonth, width = 0, height }: PlotProps & { width?: number; height?: number }) {
+  const { moneyTick } = usePrivacy();
   const daily = series[0].key.length === 10;
   const plotWidth = Math.max(140, width - 71);
   const compactMonths = !daily && plotWidth / series.length < 30;
@@ -102,6 +103,7 @@ type Slice<K> = { key: K; amountCents: number; share: number; label?: string; co
 export function DistributionDonut<K extends string>({ rows, selected, onSelect, palette }: {
   rows: Slice<K>[]; selected?: K; onSelect?: (key: K) => void; palette: Record<K, string>;
 }) {
+  const { formatCents } = usePrivacy();
   const [hovered, setHovered] = useState<K>();
   const focus = hovered ?? selected;
   const center = rows.find(row => row.key === focus) ?? rows.reduce((a, b) => a.amountCents >= b.amountCents ? a : b);
@@ -136,6 +138,7 @@ export function DistributionDonut<K extends string>({ rows, selected, onSelect, 
 export function Contributions({ rows, cards, onCard }: {
   rows: SpendingAnalysis['cards']; cards?: Instrument[]; onCard?: (id: string) => void;
 }) {
+  const { formatCents } = usePrivacy();
   if (!rows.length) return <p className="py-8 text-center text-sm text-slate-500">本期暂无已确认消费</p>;
   return <div className="contributions">{rows.map(row => {
     const card = cards?.find(item => item.id === row.key);

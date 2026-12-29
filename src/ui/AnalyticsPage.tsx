@@ -4,7 +4,7 @@ import {
   ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, CreditCard, Layers3, ReceiptText, TrendingUp, Wallet, X,
 } from 'lucide-react';
 import {
-  analyzeSpending, BENEFICIARY_LABELS, CATEGORIES, formatCents, spendingAccounts, SPENDING_TIERS, type Beneficiary, type Category, type SpendingAnalysis, type SpendingView,
+  analyzeSpending, BENEFICIARY_LABELS, CATEGORIES, spendingAccounts, SPENDING_TIERS, type Beneficiary, type Category, type SpendingAnalysis, type SpendingView,
 } from '../domain';
 import { cardLabel, DistributionDonut, Change, colors, Contributions, Meter, percent, SpendingChart } from './analyticsCharts';
 import { LargeExpenses } from './LargeExpenses';
@@ -12,6 +12,7 @@ import { DiagnosisPanel, FamilyPanel, NaturePanel } from './SpendingInsights';
 import { CategoryInbox } from './CategoryTools';
 import { CardSurface, EmptyState } from './components';
 import { useLedger } from './context';
+import { usePrivacy } from './privacy';
 import './analytics.css';
 
 const views = { month: '月度视图', year: '年度对比', six: '近 6 个月', twelve: '近 12 个月' };
@@ -51,6 +52,7 @@ function Metric({ title, value, children, icon: Icon }: { title: string; value: 
 }
 
 function Overview({ report, view, net }: { report: SpendingAnalysis; view: SpendingView; net: boolean }) {
+  const { formatCents } = usePrivacy();
   const { comparison, dailyAverageCents, days, highest, count, large, months } = report;
   return <div className="insight-metrics" aria-live="polite">
     <Metric title={net ? '本期净消费' : '本期消费毛额'} value={formatCents(comparison.amountCents)} icon={Wallet}>
@@ -77,6 +79,7 @@ function TrendPanel({ report, month, view, onMonth }: {
   report: SpendingAnalysis; month: string; view: SpendingView; onMonth: (month: string) => void;
 }) {
   const { months, previousMonths, series, ytd } = report;
+  const { formatCents } = usePrivacy();
   const daily = view === 'month';
   return <CardSurface className="insight-panel">
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -98,6 +101,7 @@ function TrendPanel({ report, month, view, onMonth }: {
 }
 
 function MerchantRows({ rows, frequency = false }: { rows: SpendingAnalysis['merchants']['amount']; frequency?: boolean }) {
+  const { formatCents } = usePrivacy();
   if (!rows.length) return <p className="insight-caption">本期暂无商户记录</p>;
   return <ol className="merchant-rows">{rows.map((row, index) => {
     const share = frequency ? row.countShare : row.share;
@@ -118,6 +122,7 @@ function MerchantRows({ rows, frequency = false }: { rows: SpendingAnalysis['mer
 
 function CategoryPanel({ report, view, onSelect }: { report: SpendingAnalysis; view: SpendingView; onSelect: (category?: Category) => void }) {
   const { categories, detail } = report;
+  const { formatCents } = usePrivacy();
   const toggle = (key: Category) => onSelect(detail?.category === key ? undefined : key);
   return <CardSurface className="insight-panel">
     <h2>分类消费分析</h2>
@@ -150,6 +155,7 @@ function CategoryPanel({ report, view, onSelect }: { report: SpendingAnalysis; v
 }
 
 function TicketAndMerchantPanels({ report }: { report: SpendingAnalysis }) {
+  const { formatCents } = usePrivacy();
   const [frequency, setFrequency] = useState(false);
   return <div className="insight-pair">
     <CardSurface className="insight-panel">
@@ -178,6 +184,7 @@ function TicketAndMerchantPanels({ report }: { report: SpendingAnalysis }) {
 }
 
 export function AnalyticsPage() {
+  const { formatCents } = usePrivacy();
   const { data } = useLedger();
   const [params, setParams] = useSearchParams();
   // Keep the current lens when opening a single ledger entry and returning with Back.

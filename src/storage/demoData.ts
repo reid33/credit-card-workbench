@@ -1,4 +1,6 @@
-import { withCurrentSnapshot, type AssetItem } from '../domain/assets';
+import { calculateNetWorth, toCnyCents, withCurrentSnapshot, type AssetItem } from '../domain/assets';
+import { accountBalance, familyCashFlow } from '../domain/accounts';
+import { sumCents } from '../domain/money';
 import { periodMonths } from '../domain/calculations';
 import { withJournal } from '../domain/journal';
 import type { RewardPlan } from '../domain/recommendation';
@@ -233,15 +235,6 @@ const demoLedger: LedgerData = {
     { id: 'work-print', type: 'expense', title: '会议资料印制', amountCents: 23600, date: '2026-12-12', status: 'pending' },
   ],
   assets: positions.map((item, index) => ({ ...item, id: `holding-${index + 1}`, updatedAt: demoTimestamp })),
-  netWorthSnapshots: periodMonths(DEMO_MONTH, 24).slice(0, -1).map((month, index) => {
-    const totalAssetsCents = 12500000 + 315000 * index + [0, 420000, 165000, -510000, 360000, 110000][index % 6];
-    const totalLiabilitiesCents = 138000 + (index * 79100) % 453000;
-    const investments = month === '2026-11' ? positions.map((item, i) => ({ ...item, id: `holding-${i + 1}` }))
-      .filter(item => item.category !== 'cash').map(({ id, currency, costCents, marketValueCents }, i) => ({
-        id, currency, costCents, marketValueCents: marketValueCents + (i % 2 ? 1000 : -18000),
-      })) : undefined;
-    return { month, totalAssetsCents, totalLiabilitiesCents, netWorthCents: totalAssetsCents - totalLiabilitiesCents, investments };
-  }),
   cards: cards.map(card => ({ ...card, rewardPlan: plans[card.id],
     waiverManualProgress: card.id === 'card-grove' ? { completed: 4800, target: 6000, updatedAt: DEMO_TODAY } : card.waiverManualProgress })),
   transactions: [
@@ -284,7 +277,29 @@ const demoLedger: LedgerData = {
   updatedAt: demoTimestamp,
 };
 
-export const DEMO_DATA = withCurrentSnapshot(withJournal(demoLedger), DEMO_MONTH);
+function demoHistory(data: LedgerData) {
+  const holdings = (data.assets ?? []).filter(item => !item.linkedBankAccountId);
+  const deposits = sumCents(holdings.filter(item => item.category === 'cash').map(item => toCnyCents(item.marketValueCents, item.currency)));
+  // In this fixture December's net purchases are on credit. Reconstruct November's
+  // closing debt from outstanding bills and actual repayments, independently of valuations.
+  const repaid = sumCents(data.repayments.filter(row => row.paidDate.startsWith(DEMO_MONTH)).map(row => row.amountCents));
+  const openingDebt = calculateNetWorth(data).totalLiabilitiesCents + repaid - familyCashFlow(data, DEMO_MONTH).expenseCents;
+  const months = periodMonths(DEMO_MONTH, 24).slice(0, -1);
+  return months.map((month, index) => {
+    const age = months.length - index;
+    const end = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).toISOString().slice(0, 10);
+    const banks = sumCents((data.bankAccounts ?? []).map(account => accountBalance(data, account.id, end)));
+    const investments = holdings.filter(item => item.category !== 'cash').map(({ id, costCents, currency, marketValueCents }, i) => {
+      const driftBps = age * (18 + i * 4) + [0, 12, -20, 35, -12, 8][age % 6];
+      return { id, currency, costCents, marketValueCents: Math.round(marketValueCents * (10000 - driftBps) / 10000) };
+    });
+    const totalAssetsCents = banks + deposits + sumCents(investments.map(row => toCnyCents(row.marketValueCents, row.currency)));
+    const totalLiabilitiesCents = age === 1 ? openingDebt : 138000 + (index * 79100) % 453000;
+    return { month, totalAssetsCents, totalLiabilitiesCents, netWorthCents: totalAssetsCents - totalLiabilitiesCents, investments };
+  });
+}
+
+export const DEMO_DATA = withCurrentSnapshot(withJournal({ ...demoLedger, netWorthSnapshots: demoHistory(demoLedger) }), DEMO_MONTH);
 
 export function emptyLedger(): LedgerData {
   return { ...structuredClone(EMPTY_LEDGER), updatedAt: new Date().toISOString() };

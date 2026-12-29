@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { annualCardValues, BENEFIT_CATEGORIES, benefitStatus, formatCents, redeemPoints, RESET_CYCLES, sumCents,
+import { annualCardValues, BENEFIT_CATEGORIES, benefitStatus, redeemPoints, RESET_CYCLES, sumCents,
   useBenefit as recordBenefit, valuePoints, type CardBenefit, type PointProgram, type ValueSort } from '../domain';
 import { Badge, Button, CardSurface, cn, EmptyState, Field, inputClass, Progress, SectionHeading, TableWrap } from './components';
 import { CardEntry, cents, field, NumberInput } from './CardEntry';
 import { useLedger } from './context';
+import { usePrivacy } from './privacy';
 
 type Dialog = { kind: 'pool'; item?: PointProgram } | { kind: 'benefit'; item?: CardBenefit }
   | { kind: 'redeem'; item: PointProgram } | { kind: 'cashback' };
@@ -83,6 +84,7 @@ function RewardEntry({ dialog, close }: { dialog: Dialog; close: () => void }) {
 }
 
 export function CardRewards() {
+  const { formatCents, text } = usePrivacy();
   const { data, updateData, notify, repository } = useLedger();
   const [params] = useSearchParams();
   const [dialog, setDialog] = useState<Dialog>();
@@ -90,6 +92,7 @@ export function CardRewards() {
   const target = useRef<HTMLDivElement>(null);
   useEffect(() => { target.current?.scrollIntoView?.({ block: 'center' }); }, []);
   const today = repository.today;
+  const saved = sumCents((data.cardRewards ?? []).filter(row => row.kind === 'benefit' && row.date.slice(0, 4) === today.slice(0, 4) && row.date <= today).map(row => row.amountCents));
   const pools = (data.pointPrograms ?? []).map(item => ({ item, ...valuePoints(item, today) }));
   const benefits = (data.cardBenefits ?? []).map(item => ({ item, ...benefitStatus(item, today) }))
     .sort((a, b) => Number(!!b.remaining) - Number(!!a.remaining) || a.days - b.days);
@@ -107,7 +110,7 @@ export function CardRewards() {
   return <div className="space-y-5">
     <SectionHeading title="积分资产" description="按积分池独立估值，不并入家庭净资产。兑换记录按实际价值计入年度报告。"
       action={<Button onClick={() => setDialog({ kind: 'pool' })}>新增积分池</Button>} />
-    <dl className="grid gap-3 rounded-2xl bg-ink p-5 text-white sm:grid-cols-3">
+    <dl className="grid gap-3 rounded-2xl bg-navy p-5 text-white sm:grid-cols-3">
       {([['常用总估值', 'totalCents'], ['当前可兑现', 'redeemableCents'], ['30 天预计过期损失', 'expiringLossCents']] as const).map(([label, key]) =>
         <div key={key}><dt className="text-xs text-indigo-100">{label}</dt><dd className={cn('mt-1 break-all text-2xl font-black', key === 'expiringLossCents' && 'text-amber-200')}>{formatCents(sumCents(pools.map(row => row[key])))}</dd></div>)}
     </dl>
@@ -121,12 +124,13 @@ export function CardRewards() {
           <p>估值 <b>{formatCents(totalCents)}</b> · 可兑现 <b>{formatCents(redeemableCents)}</b></p>
           {!!atRiskPoints && <p className="rounded-xl bg-amber-50 p-3 text-xs font-bold text-amber-800">{item.expiringDate ?? '30 天内'} 到期 {atRiskPoints.toLocaleString()} 分 · 预计损失 {formatCents(expiringLossCents)}</p>}
           <div className="flex flex-wrap gap-2"><Button variant="soft" onClick={() => setDialog({ kind: 'pool', item })}>更新积分</Button>
-            <Button variant="ghost" disabled={availablePoints < item.redeemStepPoints || !item.linkedCardIds.length} onClick={() => setDialog({ kind: 'redeem', item })}>登记兑换</Button></div>
+            <Button variant="secondary" disabled={availablePoints < item.redeemStepPoints || !item.linkedCardIds.length} onClick={() => setDialog({ kind: 'redeem', item })}>登记兑换</Button></div>
         </CardSurface>
       </div>)}
     </div>
     <SectionHeading title="权益台账" description="按剩余 7 / 30 / 90 天提醒。仅按使用当日的个人认可价值累计节省，新周期可更新次数及到期日。"
-      action={<Button disabled={!data.cards.length} onClick={() => setDialog({ kind: 'benefit' })}>新增权益</Button>} />
+      action={<div className="flex flex-wrap items-center gap-3"><Badge tone="green">本年累计已使用权益节省 {formatCents(saved)}</Badge>
+        <Button disabled={!data.cards.length} onClick={() => setDialog({ kind: 'benefit' })}>新增权益</Button></div>} />
     {!benefits.length && <EmptyState title="还没有权益" detail="添加信用卡后可登记每期可用次数和认可价值。" />}
     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
       {benefits.map(({ item, remaining, days, reminder, potentialCents }) => <div key={item.id} {...focus(params.get('benefit') === item.id)}>
@@ -138,9 +142,9 @@ export function CardRewards() {
           <div className="flex justify-between gap-2"><strong>剩余 {remaining} / {item.totalCount} 次</strong><b className="text-emerald-700">可节省 {formatCents(potentialCents)}</b></div>
           <Progress value={remaining / item.totalCount * 100} color="bg-mint" />
           <p className="text-xs">单次标价 {formatCents(item.officialValueCents)} · 认可 <b>{formatCents(item.perceivedValueCents)}</b></p>
-          <p className="text-xs text-slate-500">{item.needBooking && <Badge tone="amber">需预约</Badge>} {item.note}</p>
+          <p className="text-xs text-slate-500">{item.needBooking && <Badge tone="amber">需预约</Badge>} {text(item.note)}</p>
           <div className="flex gap-2"><Button disabled={!remaining || busy} onClick={() => void useOne(item)}>使用 1 次</Button>
-            <Button variant="ghost" onClick={() => setDialog({ kind: 'benefit', item })}>更新权益</Button></div>
+            <Button variant="secondary" onClick={() => setDialog({ kind: 'benefit', item })}>更新权益</Button></div>
         </CardSurface>
       </div>)}
     </div>
@@ -151,6 +155,7 @@ export function CardRewards() {
 const sorts = { netCents: '实际净收益', potentialCents: '潜在价值', taskCount: '待办数量', netCostCents: '净成本', waiverDifficulty: '刷免缺口比例' };
 
 export function AnnualValue() {
+  const { formatCents, hidden } = usePrivacy();
   const { data, repository, tasks } = useLedger();
   const today = repository.today;
   const [year, setYear] = useState(today.slice(0, 4));
@@ -165,9 +170,9 @@ export function AnnualValue() {
     <CardSurface>
       <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
         <div><p className="text-xs text-slate-500">{year} 年实际净收益 · 全部卡片</p><b className="text-2xl text-brand">{formatCents(sumCents(rows.map(row => row.netCents)), true)}</b></div>
-        <div className="flex flex-wrap gap-2"><select aria-label="报告年份" className={cn(inputClass, 'max-w-28')} value={year} onChange={e => setYear(e.target.value)}>
+        <div className="ml-auto flex max-w-full flex-nowrap justify-end gap-2"><select aria-label="报告年份" className={cn(inputClass, '!w-auto !py-2')} value={year} onChange={e => setYear(e.target.value)}>
           {[...years].sort().reverse().map(value => <option key={value}>{value}</option>)}</select>
-          <select aria-label="年度价值排序" className={cn(inputClass, 'max-w-48')} value={sort} onChange={e => setSort(e.target.value as ValueSort)}>
+          <select aria-label="年度价值排序" className={cn(inputClass, '!w-auto min-w-0 !py-2')} value={sort} onChange={e => setSort(e.target.value as ValueSort)}>
             {Object.entries(sorts).map(([key, label]) => <option key={key} value={key}>{label} ↓</option>)}</select></div>
       </div>
       <TableWrap><table className="w-full min-w-[990px] text-left text-sm"><thead className="text-xs text-slate-500"><tr>
@@ -179,7 +184,7 @@ export function AnnualValue() {
         <td>{formatCents(row.netCostCents)}<p className="text-xs text-slate-500">追回 {formatCents(row.recoveredCents)}</p></td>
         <td className={cn('font-black', row.netCents < 0 ? 'text-red-600' : 'text-emerald-700')}>{formatCents(row.netCents, true)}</td>
         <td>{formatCents(row.potentialCents)}<p className="text-xs text-slate-500">含权益 {formatCents(row.unusedCents)}</p></td>
-        <td>{row.taskCount} 项待办<p className="text-xs text-slate-500">{row.waiverGap === null ? '刷免未设置' : row.waiverGap ? `刷免尚差 ${row.waiverGap}（${(row.waiverDifficulty * 100).toFixed(1)}%）` : '刷免已达标'}</p></td>
+        <td>{row.taskCount} 项待办<p className="text-xs text-slate-500">{row.waiverGap === null ? '刷免未设置' : row.waiverGap ? `刷免尚差 ${hidden ? '•••••' : row.waiverGap}（${(row.waiverDifficulty * 100).toFixed(1)}%）` : '刷免已达标'}</p></td>
       </tr>)}</tbody></table></TableWrap>
       <p className="mt-4 text-xs leading-6 text-slate-500">成本按年费、利息和违约金扣除已退回金额。当前可兑现积分在关联卡间均分，管理负担按当前待办与人工进度展示。使用中卡片若净收益为负，或为零且同时有待办和刷免缺口，则提示复核。</p>
     </CardSurface>

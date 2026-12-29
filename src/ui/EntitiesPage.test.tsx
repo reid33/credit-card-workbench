@@ -8,7 +8,7 @@ import { IndexedDbRepository } from '../storage';
 import { summarizeWorkLedger } from '../domain';
 import { LedgerContext } from './context';
 import { AnalyticsPage } from './AnalyticsPage';
-import { EntitiesPage } from './EntitiesPage';
+import { SpendingCenter } from './App';
 
 // This test exercises navigation and forms. SVG geometry is covered separately.
 vi.mock('recharts', async importOriginal => ({ ...await importOriginal<typeof import('recharts')>(), ResponsiveContainer: () => null }));
@@ -26,7 +26,7 @@ it('transfers a large purchase, settles and withdraws it, then filters the subje
       updateData: async next => { await repository.save(next); setData(await repository.load()); },
     }}>
       <Link to="/entities?tab=work">打开专项</Link>
-      <Routes><Route path="/analytics" element={<AnalyticsPage />} /><Route path="/entities" element={<EntitiesPage />} /></Routes>
+      <Routes><Route path="/analytics" element={<AnalyticsPage />} /><Route path="/entities" element={<SpendingCenter />} /></Routes>
     </LedgerContext.Provider></MemoryRouter>;
   }
   const click = async (text: string, parent: Element = element) => {
@@ -58,7 +58,7 @@ it('transfers a large purchase, settles and withdraws it, then filters the subje
     const advance = element.querySelector('[aria-label="星光超市 报销状态"]')!.parentElement!;
     await click('撤回', advance);
     expect(summarizeWorkLedger(await repository.load())).toEqual(summarizeWorkLedger(DEMO_DATA));
-    await click('人物与实物');
+    await click('主体账本与爱车');
     expect(element.querySelector('#entity-detail h2')?.textContent).toContain('我的爱车');
     element.querySelector<HTMLElement>('#entity-detail')!.scrollIntoView = vi.fn();
     await click('应酬人情');

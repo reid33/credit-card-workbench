@@ -3,11 +3,12 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowDownLeft, ArrowLeftRight, ChevronDown, Landmark, Plus, ScanLine } from 'lucide-react';
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
-  ACCOUNT_TYPES, accountBalance, accountMovements, addIncome, addTransfer, familyCashFlow, formatCents, INCOME_TYPES,
+  ACCOUNT_TYPES, accountBalance, accountMovements, addIncome, addTransfer, familyCashFlow, INCOME_TYPES,
   parseMoneyToCents, periodMonths, reconcileAccount, summarizeWorkLedger, TRANSFER_KINDS, validateBankDocuments, WORK_ACCOUNT,
   type AccountTransfer, type BankAccount, type IncomeRecord, type LedgerData,
 } from '../domain';
-import { moneyTick, percent, tick } from './analyticsCharts';
+import { percent, tick } from './analyticsCharts';
+import { usePrivacy } from './privacy';
 import { Badge, Button, CardSurface, cn, EmptyState, Field, inputClass, Modal, Progress } from './components';
 import { useLedger } from './context';
 import { BankOptions, QuickBooking, StatementOptions } from './QuickBooking';
@@ -18,6 +19,7 @@ const options = (labels: Record<string, string>) => Object.entries(labels).map((
 const rate = (value: number | null) => value === null ? '—' : percent(value);
 
 function AccountDialog({ action, accountId, paymentId, close }: { action: Action; accountId: string; paymentId?: string; close: () => void }) {
+  const { formatCents } = usePrivacy();
   const { data, updateData, notify, mode } = useLedger();
   const [bankId, setBankId] = useState(accountId);
   const account = data.bankAccounts?.find(row => row.id === bankId);
@@ -102,6 +104,7 @@ function AccountDialog({ action, accountId, paymentId, close }: { action: Action
 }
 
 function BankDetails({ bank }: { bank: BankAccount }) {
+  const { formatCents, text } = usePrivacy();
   const { data } = useLedger();
   const rows = accountMovements(data, bank.id);
   const check = reconcileAccount(data, bank);
@@ -113,7 +116,7 @@ function BankDetails({ bank }: { bank: BankAccount }) {
       {rows.map(row => <li className="flex items-center gap-3 py-3 text-sm" key={row.id}>
         <div className="min-w-0 flex-1"><div className="break-words font-bold">{row.transactionId
           ? <Link className="text-brand" to={`/ledger?transaction=${encodeURIComponent(row.transactionId)}`}>{row.title} ↗</Link> : row.title}</div>
-          <p className="mt-1 text-xs text-slate-500">{row.date} {row.note}</p></div>
+          <p className="mt-1 text-xs text-slate-500">{row.date} {text(row.note ?? '')}</p></div>
         <strong className={row.changeCents > 0 ? 'text-emerald-700' : 'text-slate-800'}>{formatCents(row.changeCents, true)}</strong>
       </li>)}
     </ul>
@@ -121,6 +124,7 @@ function BankDetails({ bank }: { bank: BankAccount }) {
 }
 
 function CashFlowCharts() {
+  const { formatCents, moneyTick } = usePrivacy();
   const { data, repository } = useLedger();
   const [month, setMonth] = useState(repository.currentMonth);
   const [annual, setAnnual] = useState(false);
@@ -144,7 +148,7 @@ function CashFlowCharts() {
           <Progress value={report.incomeCents ? 100 * (row.amountCents / report.incomeCents) : 0} /></div>)}
       </div>
       <div className="min-w-0"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">月度收支对比</h3>
-        <div className="flex flex-wrap gap-3 text-xs font-bold"><span className="text-emerald-700">■ 收入</span><span className="text-amber-700">■ 消费</span><span className="text-brand">■ 结余</span><span className="text-violet-700">━ 储蓄率</span></div></div>
+        <div className="flex flex-wrap gap-3 text-xs font-bold"><span className="text-emerald-700">■ 收入</span><span className="text-slate-600">■ 消费</span><span className="text-brand">■ 结余</span><span className="text-violet-700">━ 储蓄率</span></div></div>
         <div className="mt-3 h-60"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={series}>
           <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="#e5eaf3" />
           <XAxis dataKey="month" tick={tick} tickFormatter={(key: string) => key.slice(2).replace('-', '/')} axisLine={false} tickLine={false} />
@@ -154,8 +158,8 @@ function CashFlowCharts() {
             const point: typeof series[number] | undefined = payload?.[0]?.payload;
             return active && point ? <div className="insight-tooltip"><b>{point.month}</b>收入 {formatCents(point.incomeCents)}<br />消费 {formatCents(point.expenseCents)}<br />结余 {formatCents(point.surplusCents)}<br />储蓄率 {rate(point.savingsRate)}</div> : null;
           }} />
-          <Bar dataKey="incomeCents" fill="#149d84" isAnimationActive={false} /><Bar dataKey="expenseCents" fill="#e89a4c" isAnimationActive={false} />
-          <Bar dataKey="surplusCents" fill="#405cda" isAnimationActive={false} /><Line yAxisId="rate" dataKey="ratePercent" stroke="#8544c7" strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
+          <Bar dataKey="incomeCents" fill="var(--accent-emerald)" isAnimationActive={false} /><Bar dataKey="expenseCents" fill="#91a2b4" isAnimationActive={false} />
+          <Bar dataKey="surplusCents" fill="var(--brand-primary)" isAnimationActive={false} /><Line yAxisId="rate" dataKey="ratePercent" stroke="#796f99" strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
         </ComposedChart></ResponsiveContainer></div>
       </div>
     </div>
@@ -164,6 +168,7 @@ function CashFlowCharts() {
 }
 
 export function AccountsPage() {
+  const { formatCents } = usePrivacy();
   const { data } = useLedger();
   const [params, setParams] = useSearchParams();
   const banks = data.bankAccounts ?? [];
@@ -186,10 +191,10 @@ export function AccountsPage() {
       const check = reconcileAccount(data, bank);
       const open = selected === bank;
       return <button key={bank.id} aria-expanded={open} onClick={() => setParams(open ? {} : { account: bank.id }, { replace: true })}
-        className={cn('rounded-2xl p-5 text-left text-white shadow-card transition hover:-translate-y-0.5', open && 'ring-2 ring-brand ring-offset-2')}
-        style={{ background: `linear-gradient(120deg, #122347, ${bank.themeColor})` }}>
+        className={cn('rounded-2xl border bg-white p-5 text-left text-ink shadow-card transition hover:border-brand', open && 'ring-2 ring-brand ring-offset-2')}
+        style={{ borderTop: `3px solid ${bank.themeColor}` }}>
         <span className="flex items-center justify-between gap-2"><b className="flex items-center gap-2"><Landmark size={18} />{bank.alias}</b><span className="text-xs tracking-widest">•••• {bank.last4}</span></span>
-        <span className="mt-2 block text-xs text-white/80">{bank.bankName} · {ACCOUNT_TYPES[bank.accountType]}</span>
+        <span className="mt-2 block text-xs text-slate-500">{bank.bankName} · {ACCOUNT_TYPES[bank.accountType]}</span>
         <strong className="my-5 block break-all text-3xl font-black tracking-tight">{formatCents(accountBalance(data, bank.id))}</strong>
         <span className="flex flex-wrap items-center justify-between gap-2">
           <Badge tone={check.status === 'pass' ? 'green' : check.status === 'error' ? 'red' : 'amber'}>

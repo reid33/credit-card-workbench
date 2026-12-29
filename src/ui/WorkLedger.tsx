@@ -2,11 +2,12 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { BriefcaseBusiness, Plus, Undo2 } from 'lucide-react';
 import {
-  addWorkEntry, formatCents, parseMoneyToCents, setWorkAdvance, setWorkStatus, spendingAccounts, summarizeWorkLedger, WORK_STATUSES,
+  addWorkEntry, parseMoneyToCents, setWorkAdvance, setWorkStatus, spendingAccounts, summarizeWorkLedger, WORK_STATUSES,
   WORK_TYPES, type Transaction, type WorkLedgerEntry, type WorkStatus,
 } from '../domain';
 import { Badge, Button, CardSurface, cn, Field, inputClass } from './components';
 import { useLedger } from './context';
+import { usePrivacy } from './privacy';
 
 export function WorkTransfer({ row }: { row: Pick<Transaction, 'id' | 'isWorkAdvance' | 'workReimbursementStatus'> }) {
   const { data, updateData, notify } = useLedger();
@@ -32,6 +33,7 @@ type WorkReport = ReturnType<typeof summarizeWorkLedger>;
 const today = () => new Date().toISOString().slice(0, 10);
 
 function EntryForm({ report }: { report: WorkReport }) {
+  const { formatCents } = usePrivacy();
   const { data, updateData, notify } = useLedger();
   const [type, setType] = useState<WorkLedgerEntry['type']>('deposit');
   const [expenseKey, setKey] = useState('');
@@ -76,7 +78,7 @@ function EntryForm({ report }: { report: WorkReport }) {
       </div>}
       <Field label="日期"><input className={cn(inputClass, 'min-w-0')} required type="date" name="date" defaultValue={today()} /></Field>
       <Field label="往来名称"><input className={inputClass} key={linked?.key ?? 'title'} required name="title" placeholder={WORK_TYPES[type]} defaultValue={linked ? `报销 · ${linked.title}` : ''} /></Field>
-      <Field label="金额（元）"><input className={inputClass} key={linked?.key ?? 'amount'} required inputMode="decimal" name="amount" placeholder="0.00" readOnly={!!linked} defaultValue={linked ? formatCents(linked.amountCents).slice(1) : ''} /></Field>
+      <Field label="金额（元）"><input className={inputClass} key={linked?.key ?? 'amount'} required inputMode="decimal" name="amount" placeholder="0.00" readOnly={!!linked} defaultValue={linked ? String(linked.amountCents / 100) : ''} /></Field>
       <Field label="备注（选填）"><input className={inputClass} name="note" /></Field>
       <Button disabled={busy} type="submit"><Plus size={15} />记一笔</Button>
     </form>
@@ -84,6 +86,7 @@ function EntryForm({ report }: { report: WorkReport }) {
 }
 
 function Advances({ report }: { report: WorkReport }) {
+  const { formatCents, text } = usePrivacy();
   const { data, updateData, notify } = useLedger();
   const [busy, setBusy] = useState(false);
   async function change(key: string, status: WorkStatus) {
@@ -104,7 +107,7 @@ function Advances({ report }: { report: WorkReport }) {
         <div className="min-w-0"><div className="flex flex-wrap items-center gap-2">
           <Badge tone={row.cardId ? 'blue' : 'purple'}>{row.cardId ? '流水划入' : '手工支出'}</Badge>
           {row.cardId ? <Link to={`/ledger?transaction=${encodeURIComponent(row.id)}`} className="break-all font-bold text-brand">{row.title} ↗</Link> : <b className="break-all">{row.title}</b>}
-        </div><p className="insight-caption break-words">{row.date}{card && ` · ${card.cardName} ${card.last4}`}{row.note && ` · ${row.note}`}</p></div>
+        </div><p className="insight-caption break-words">{row.date}{card && ` · ${card.cardName} ${card.last4}`}{row.note && ` · ${text(row.note)}`}</p></div>
         <strong>{formatCents(row.amountCents)}</strong>
         <select aria-label={`${row.title} 报销状态`} className={cn(inputClass, 'md:w-40')} disabled={busy} value={row.status}
           onChange={e => void change(row.key, e.target.value as WorkStatus)}>
@@ -117,11 +120,12 @@ function Advances({ report }: { report: WorkReport }) {
 }
 
 export function WorkLedger() {
+  const { formatCents, text } = usePrivacy();
   const { data } = useLedger();
   const report = summarizeWorkLedger(data);
   const { balanceCents, incomeCents, depositCents, expenseCents, reimbursedCents, pendingCents } = report;
   return <>
-    <section className="grid items-center gap-5 rounded-2xl bg-gradient-to-br from-[#11264d] to-[#146963] p-6 text-white lg:grid-cols-[1fr_2fr]">
+    <section className="grid items-center gap-5 rounded-2xl bg-navy p-6 text-white lg:grid-cols-[1fr_2fr]">
       <div><p className="text-sm font-bold text-teal-100">单位账户结余 / 净垫付差额</p>
         <strong className="my-2 block break-all text-3xl font-black">{formatCents(balanceCents, true)}</strong>
         <p className="text-sm text-teal-100">{balanceCents < 0 ? `单位尚欠我 ${formatCents(-balanceCents)}` : balanceCents > 0 ? '备用金有结余' : '单位收支已平衡'}</p>
@@ -136,7 +140,7 @@ export function WorkLedger() {
     <CardSurface className="insight-panel"><h2>备用金与报销入账 · {report.receipts.length} 笔</h2>
       <div className="mt-3 divide-y divide-slate-100">{report.receipts.map(row => <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm" key={row.id}>
         <div className="min-w-0"><Badge tone="green">{WORK_TYPES[row.type]}</Badge> <b className="break-all">{row.title}</b>
-          <p className="insight-caption break-words">{row.date}{row.expenseKey && ' · 已关联垫付'}{row.note && ` · ${row.note}`}</p></div>
+          <p className="insight-caption break-words">{row.date}{row.expenseKey && ' · 已关联垫付'}{row.note && ` · ${text(row.note)}`}</p></div>
         <strong className="text-emerald-700">{formatCents(row.amountCents, true)}</strong>
       </div>)}</div>
     </CardSurface>

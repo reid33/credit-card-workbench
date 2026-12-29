@@ -2,8 +2,9 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, Baby, Box, Gift, Heart, House, Plus, UserRound, UsersRound } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { addSubject, analyzeEntities, BENEFICIARY_LABELS, CAR_CATEGORIES, formatCents, NATURE_LABELS, spendingAccounts, type Beneficiary } from '../domain';
-import { cardLabel, Change, Meter, moneyTick, percent, tick } from './analyticsCharts';
+import { addSubject, analyzeEntities, BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, spendingAccounts, type Beneficiary } from '../domain';
+import { cardLabel, Change, Meter, percent, tick } from './analyticsCharts';
+import { usePrivacy } from './privacy';
 import { Badge, Button, CardSurface, cn, Field, inputClass, Modal, StatusBadge } from './components';
 import { useLedger } from './context';
 import { WorkLedger } from './WorkLedger';
@@ -35,7 +36,8 @@ function CarIllustration() {
 }
 
 function CarCard({ item, year, active, select }: { item: Entity; year: number; active: boolean; select: () => void }) {
-  return <button onClick={select} aria-pressed={active} className={cn('flex min-w-0 flex-col justify-between rounded-2xl bg-gradient-to-br from-[#122040] via-[#1e3971] to-[#1e587c] p-5 text-left text-white shadow-card', active && 'ring-2 ring-brand ring-offset-2')}>
+  const { formatCents } = usePrivacy();
+  return <button onClick={select} aria-pressed={active} className={cn('flex min-w-0 flex-col justify-between rounded-2xl bg-navy p-5 text-left text-white shadow-card', active && 'ring-2 ring-brand ring-offset-2')}>
     <span className="flex items-center justify-between text-lg font-black">我的爱车 <ArrowUpRight size={18} /></span>
     <CarIllustration />
     <span className="text-xs text-blue-100">{year} 年养车花费 · 占全年 {percent(item.share)}</span>
@@ -51,6 +53,7 @@ function CarCard({ item, year, active, select }: { item: Entity; year: number; a
 }
 
 function SubjectCard({ item, active, select }: { item: Entity; active: boolean; select: () => void }) {
+  const { formatCents } = usePrivacy();
   const Icon = item.physical ? Box : peopleIcons[item.id as Beneficiary];
   return <button onClick={select} aria-pressed={active} className={cn('flex min-w-0 flex-col justify-between gap-3 rounded-2xl border p-4 text-left shadow-card transition hover:border-brand',
     active ? 'border-brand bg-indigo-50' : 'border-slate-200 bg-white')}>
@@ -63,6 +66,7 @@ function SubjectCard({ item, active, select }: { item: Entity; active: boolean; 
 }
 
 function SubjectDetails({ item, year }: { item: Entity; year: number }) {
+  const { formatCents, moneyTick } = usePrivacy();
   const { data } = useLedger();
   const [month, setMonth] = useState('');
   const rows = item.transactions.filter(row => row.transactionDate.startsWith(month));
@@ -116,6 +120,7 @@ function SubjectDetails({ item, year }: { item: Entity; year: number }) {
 }
 
 function PersonalSubjects() {
+  const { formatCents } = usePrivacy();
   const { data, repository, updateData, notify } = useLedger();
   const [params, setParams] = useSearchParams();
   const currentYear = Number(repository.currentMonth.slice(0, 4));
@@ -177,11 +182,7 @@ export function EntitiesPage() {
   const work = params.get('tab') === 'work';
   return <div className="insights">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><p className="mb-1 text-[11px] font-extrabold uppercase tracking-[.18em] text-brand">People &amp; projects</p><h1 className="text-3xl font-black tracking-tight">主体账本</h1></div>
-      <nav className="flex rounded-xl bg-slate-200/70 p-1 text-sm font-bold text-slate-600" aria-label="主体账本">
-        <Link to="/entities" aria-current={!work ? 'page' : undefined} className={cn('rounded-lg px-3 py-2', !work && 'bg-white text-brand shadow-sm')}>人物与实物</Link>
-        <Link to="/entities?tab=work" aria-current={work ? 'page' : undefined} className={cn('rounded-lg px-3 py-2', work && 'bg-white text-brand shadow-sm')}>单位往来专项</Link>
-      </nav>
+      <h1 className="text-2xl font-black tracking-tight">{work ? '单位往来专项' : '主体账本与爱车'}</h1>
     </div>
     {work ? <WorkLedger /> : <PersonalSubjects />}
   </div>;

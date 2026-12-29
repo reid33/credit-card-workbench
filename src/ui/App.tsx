@@ -3,7 +3,10 @@ import { HashRouter, Link, Navigate, Route, Routes, useLocation, useSearchParams
 import { IndexedDbRepository, type StorageMode } from '../storage';
 import { generateTasks, type LedgerData } from '../domain';
 import { DEMO_DATA, emptyLedger } from '../storage/demoData';
-import { AppShell, cn } from './components';
+import { AppShell } from './components';
+import { PrivacyContext, readPrivacy, savePrivacy, usePrivacy } from './privacy';
+import { QuickBooking } from './QuickBooking';
+import { DashboardPage } from './DashboardPage';
 import { CashbackCalculator } from './CashbackCalculator';
 import { TaskCenter } from './TaskCenter';
 import { CardRewards, AnnualValue } from './CardRewards';
@@ -14,7 +17,7 @@ import { AssetsPage } from './AssetsPage';
 import { AccountsPage } from './AccountsPage';
 import { AuditPage } from './AuditPage';
 import { EntitiesPage } from './EntitiesPage';
-import { CardsPage, DashboardPage, ImportPage, LedgerPage, StatementsPage } from './pages';
+import { CardsPage, ImportPage, LedgerPage, StatementsPage } from './pages';
 
 function ScrollToTop() {
   const { pathname, search } = useLocation();
@@ -22,19 +25,41 @@ function ScrollToTop() {
   return null;
 }
 
-const cardTabs = { cards: '卡片与年费', statements: '账单与还款', rewards: '积分与权益', cashback: '刷卡策略', value: '年度价值' };
+const cardTabs = { '/cards?tab=cashback': '刷卡策略', '/cards?tab=rewards': '积分与权益', '/cards': '卡片与年费', '/cards?tab=statements': '账单与还款', '/cards?tab=value': '年度价值' };
+const financeTabs = { '/assets': '投资与配置', '/accounts': '银行账户与收支', '/audit': '账目稽核' };
+const spendingTabs = { '/analytics': '深度消费分析', '/entities': '主体账本与爱车', '/entities?tab=work': '单位往来专项', '/ledger': '全部流水' };
+const dataTabs = { '/import': '多平台采集与导入', '/import?tab=backup': '备份与学习规则' };
 
-const financeTabs = { '/accounts': '银行分账户与收支', '/assets': '资产与净资产', '/audit': '账目稽核员' };
+function SectionTabs({ tabs, title }: { tabs: Record<string, string>; title: string }) {
+  const { pathname } = useLocation();
+  const [params] = useSearchParams();
+  const requested = `${pathname}?tab=${params.get('tab')}`;
+  const active = tabs[requested] ? requested : pathname;
+  return <nav className="section-tabs" aria-label={title}>
+    {Object.entries(tabs).map(([to, label]) => <Link key={to} to={to} aria-current={to === active ? 'page' : undefined}>{label}</Link>)}
+  </nav>;
+}
 
 function FinanceCenter() {
   const { pathname, key } = useLocation();
   return <div className="space-y-5">
-    <nav aria-label="账户与资产" className="flex w-fit max-w-full overflow-x-auto rounded-xl bg-slate-200/70 p-1">
-      {Object.entries(financeTabs).map(([path, label]) => <Link key={path} to={path} aria-current={path === pathname ? 'page' : undefined}
-        className={cn('whitespace-nowrap rounded-lg px-2 py-2 text-xs font-bold transition sm:px-4 sm:text-sm', path === pathname ? 'bg-white text-brand shadow-sm' : 'text-slate-600 hover:text-brand')}>{label}</Link>)}
-    </nav>
+    <SectionTabs title="资产与财富" tabs={financeTabs} />
     {pathname === '/assets' ? <AssetsPage key={key} /> : pathname === '/audit' ? <AuditPage /> : <AccountsPage key={key} />}
   </div>;
+}
+
+export function SpendingCenter() {
+  const { pathname } = useLocation();
+  return <div className="space-y-5"><SectionTabs title="收支与消费" tabs={spendingTabs} />
+    {pathname === '/ledger' ? <LedgerPage /> : pathname === '/entities' ? <EntitiesPage /> : <AnalyticsPage />}
+  </div>;
+}
+
+function LegacyStatements() {
+  const [params] = useSearchParams();
+  const query = new URLSearchParams(params);
+  query.set('tab', 'statements');
+  return <Navigate replace to={`/cards?${query}`} />;
 }
 
 function CardCenter() {
@@ -44,10 +69,7 @@ function CardCenter() {
   return <div className="space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-3"><h1 className="text-2xl font-black tracking-tight">信用卡中心</h1><TaskCenter /></div>
-      <nav aria-label="信用卡中心" className="flex max-w-full flex-wrap rounded-xl bg-slate-200/70 p-1">
-        {Object.entries(cardTabs).map(([key, label]) => <Link key={key} to={key === 'cards' ? '/cards' : `/cards?tab=${key}`}
-          aria-current={tab === key ? 'page' : undefined} className={cn('rounded-lg px-2 py-2 text-xs font-bold transition sm:px-4 sm:text-sm', tab === key ? 'bg-white text-brand shadow-sm' : 'text-slate-600 hover:text-brand')}>{label}</Link>)}
-      </nav>
+      <SectionTabs title="信用卡中心" tabs={cardTabs} />
     </div>
     {(tab === 'cards' || tab === 'statements') && <CardFollowUp key={`follow:${key}`} />}
     {tab === 'cashback' ? <CashbackCalculator /> : tab === 'statements' ? <StatementsPage key={key} />
@@ -57,13 +79,19 @@ function CardCenter() {
 
 export function App() {
   const [mode, setMode] = useState<StorageMode>('demo');
-  return <HashRouter>
+  const [hidden, setHidden] = useState(readPrivacy);
+  function togglePrivacy() {
+    savePrivacy(!hidden);
+    setHidden(!hidden);
+  }
+  return <PrivacyContext.Provider value={hidden}><HashRouter>
     <ScrollToTop />
-    <Workspace key={mode} mode={mode} onModeChange={setMode} />
-  </HashRouter>;
+    <Workspace key={mode} mode={mode} onModeChange={setMode} onPrivacy={togglePrivacy} />
+  </HashRouter></PrivacyContext.Provider>;
 }
 
-function Workspace({ mode, onModeChange }: { mode: StorageMode; onModeChange: (mode: StorageMode) => void }) {
+function Workspace({ mode, onModeChange, onPrivacy }: { mode: StorageMode; onModeChange: (mode: StorageMode) => void; onPrivacy: () => void }) {
+  const { text } = usePrivacy();
   const repository = useMemo(() => new IndexedDbRepository(mode), [mode]);
   const [data, setData] = useState<LedgerData>(DEMO_DATA);
   const [syncing, setSyncing] = useState(true);
@@ -86,21 +114,29 @@ function Workspace({ mode, onModeChange }: { mode: StorageMode; onModeChange: (m
     setToast({ message, tone });
     window.setTimeout(() => setToast(undefined), 3200);
   };
-  const resetDemo = () => { if (window.confirm('将演示库恢复为初始虚构数据？个人库不会受到影响。')) void repository.resetDemo().then((next) => { setData(next); notify('演示数据已重置'); }); };
+  const resetDemo = async () => {
+    if (syncing || !window.confirm('将演示库恢复为初始虚构数据？个人库不会受到影响。')) return;
+    setSyncing(true);
+    try {
+      await repository.resetDemo();
+      setData(await repository.load());
+      notify('演示数据已重置');
+    } catch { notify('重置失败，请重试', 'error'); }
+    finally { setSyncing(false); }
+  };
   return <LedgerContext.Provider value={{ data, mode, repository, updateData, notify, tasks, onRestored: setData }}>
-    <AppShell mode={mode} onModeChange={onModeChange} onResetDemo={resetDemo} syncing={syncing} notifications={<TaskCenter bell />}>
+    <AppShell mode={mode} onModeChange={onModeChange} onResetDemo={resetDemo} syncing={syncing} onPrivacy={onPrivacy}
+      booking={<QuickBooking toolbar />} notifications={<TaskCenter bell />}>
       {!syncing && <Routes>
         <Route path="/" element={<DashboardPage />} />
-        <Route path="/analytics" element={<AnalyticsPage />} />
+        {['/analytics', '/entities', '/ledger'].map(path => <Route key={path} path={path} element={<SpendingCenter />} />)}
         {Object.keys(financeTabs).map(path => <Route key={path} path={path} element={<FinanceCenter />} />)}
-        <Route path="/entities" element={<EntitiesPage />} />
         <Route path="/cards" element={<CardCenter />} />
-        <Route path="/statements" element={<Navigate replace to="/cards?tab=statements" />} />
-        <Route path="/ledger" element={<LedgerPage />} />
-        <Route path="/import" element={<ImportPage />} />
+        <Route path="/statements" element={<LegacyStatements />} />
+        <Route path="/import" element={<div className="space-y-5"><SectionTabs title="数据管理" tabs={dataTabs} /><ImportPage /></div>} />
         <Route path="*" element={<DashboardPage />} />
       </Routes>}
     </AppShell>
-    {toast && <div role="status" className={`fixed bottom-5 right-5 z-[60] rounded-xl px-4 py-3 text-sm font-bold text-white shadow-xl ${toast.tone === 'error' ? 'bg-red-600' : 'bg-ink'}`}>{toast.message}</div>}
+    {toast && <div role="status" className={`fixed bottom-24 right-5 z-[60] rounded-xl px-4 py-3 text-sm font-bold text-white shadow-card lg:bottom-5 ${toast.tone === 'error' ? 'bg-red-600' : 'bg-mint'}`}>{text(toast.message)}</div>}
   </LedgerContext.Provider>;
 }

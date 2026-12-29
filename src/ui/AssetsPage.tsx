@@ -3,11 +3,12 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, Landmark, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
-  analyzeAssets, ASSET_CATEGORIES, CNY_RATES, formatCents, LIQUIDITY_LEVELS, parseMoneyToCents, RISK_LEVELS,
+  analyzeAssets, ASSET_CATEGORIES, CNY_RATES, LIQUIDITY_LEVELS, parseMoneyToCents, RISK_LEVELS,
   analyzePolicy, POLICY_KEYS, POLICY_LABELS, sumCents, wealthAttribution,
   type AssetAnalysis, type AssetItem, type InvestmentPolicy,
 } from '../domain';
-import { DistributionDonut, Meter, moneyTick, percent, tick } from './analyticsCharts';
+import { DistributionDonut, Meter, percent, tick } from './analyticsCharts';
+import { usePrivacy } from './privacy';
 import { Badge, Button, CardSurface, cn, EmptyState, Field, inputClass, Modal, Progress } from './components';
 import { useLedger } from './context';
 
@@ -19,10 +20,10 @@ const palettes = {
   liquidity: { high: '#149d84', medium: '#405cda', low: '#8664d8' },
 };
 const rate = (value: number | null) => value === null ? '无成本基数' : `${value > 0 ? '+' : ''}${percent(value)}`;
-const originalMoney = (cents: number) => formatCents(cents).replace('¥', '');
 
 function AssetHero({ report }: { report: AssetAnalysis }) {
-  return <section className="flex min-w-0 flex-col justify-between rounded-2xl bg-gradient-to-br from-[#101e43] via-[#1c326c] to-[#28569a] p-6 text-white shadow-card sm:p-8">
+  const { formatCents } = usePrivacy();
+  return <section className="flex min-w-0 flex-col justify-between rounded-2xl bg-navy p-6 text-white shadow-card sm:p-8">
     <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-indigo-100">
       <span className="inline-flex items-center gap-2"><Landmark size={18} />家庭净资产 · CNY</span>
       <span className="rounded-full bg-white/10 px-3 py-1 text-xs">{report.month} · 实时估值</span>
@@ -44,6 +45,7 @@ function AssetHero({ report }: { report: AssetAnalysis }) {
 }
 
 function AssetHealth({ report }: { report: AssetAnalysis }) {
+  const { formatCents, text } = usePrivacy();
   const { data } = useLedger();
   const target = data.investmentPolicy?.reserveMonths;
   const gap = data.investmentPolicy ? analyzePolicy(report, data.investmentPolicy).reserveGapCents : null;
@@ -56,7 +58,7 @@ function AssetHealth({ report }: { report: AssetAnalysis }) {
       </strong><span className="text-xs text-slate-500">{target ? `个人目标 ${target} 个月` : '参考 3–6 个月'}</span>
     </div>
     <Progress value={(reserveMonths ?? 0) / (target ?? 6) * 100} color={(gap ?? report.shortfallCents) ? 'bg-amber-500' : 'bg-mint'} />
-    <p className="mt-3 text-sm font-bold leading-6">{gap === null ? report.reserveAdvice : gap ? `距离个人目标还差 ${formatCents(gap)} 高流动现金。` : '高流动现金已覆盖个人应急目标。'}</p>
+    <p className="mt-3 text-sm font-bold leading-6">{gap === null ? text(report.reserveAdvice) : gap ? `距离个人目标还差 ${formatCents(gap)} 高流动现金。` : '高流动现金已覆盖个人应急目标。'}</p>
     <p className="insight-caption">高流动性现金 {formatCents(cashCents)} ÷ 月均刚性底线 {formatCents(monthlyRigidCents)}<br />
       <Link className="font-semibold text-brand hover:underline" to={`/analytics?month=${report.month}&view=six&basis=net`}>近 6 个月有净消费的 {observedMonths} 个月 · 必需 + 长期固定 →</Link></p>
     <div className="mt-4 rounded-xl bg-slate-50 p-3">
@@ -67,6 +69,7 @@ function AssetHealth({ report }: { report: AssetAnalysis }) {
 }
 
 function WealthBridge({ month }: { month: string }) {
+  const { formatCents } = usePrivacy();
   const { data } = useLedger();
   const bridge = useMemo(() => wealthAttribution(data, month), [data, month]);
   const items = [['期初净资产', bridge.openingCents], ['真实收支结余', bridge.surplusCents], ['持仓估值变动', bridge.investmentChangeCents],
@@ -86,6 +89,7 @@ function WealthBridge({ month }: { month: string }) {
 const draftPolicy: InvestmentPolicy = { targetBps: { cash: 2000, fixed_income: 3000, securities: 5000, wealth: 0, other: 0 }, reserveMonths: 6, principles: [] };
 
 function PolicyPanel({ report }: { report: AssetAnalysis }) {
+  const { formatCents, text } = usePrivacy();
   const { data, updateData, notify } = useLedger();
   const saved = data.investmentPolicy;
   const [editing, setEditing] = useState(false);
@@ -148,7 +152,7 @@ function PolicyPanel({ report }: { report: AssetAnalysis }) {
         <p className="font-bold text-brand">{editing ? '调整预览' : '再平衡参考'} · 应急目标 {candidate.reserveMonths} 个月</p>
         <p>{preview.advice}</p>
         {!!preview.reserveGapCents && <p>距应急目标还差 {formatCents(preview.reserveGapCents)}。</p>}
-        <h3>个人投资原则</h3><ul className="list-inside list-disc break-words">{candidate.principles.map((text, i) => <li key={i}>{text}</li>)}</ul>
+        <h3>个人投资原则</h3><ul className="list-inside list-disc break-words">{candidate.principles.map((line, i) => <li key={i}>{text(line)}</li>)}</ul>
         {!candidate.principles.length && <p className="text-slate-500">尚未填写个人原则。</p>}
       </div>
     </div> : !editing && <p className="insight-caption">设置目标比例、应急储备月数和投资原则后，可对照当前持仓查看偏离。</p>}
@@ -156,6 +160,7 @@ function PolicyPanel({ report }: { report: AssetAnalysis }) {
 }
 
 function AllocationPanel({ report }: { report: AssetAnalysis }) {
+  const { formatCents } = usePrivacy();
   const [dimension, setDimension] = useState<Dimension>('category');
   const rows = report.allocations[dimension];
   const palette: Record<string, string> = palettes[dimension];
@@ -179,6 +184,7 @@ function AllocationPanel({ report }: { report: AssetAnalysis }) {
 }
 
 function WorthTrend({ report }: { report: AssetAnalysis }) {
+  const { formatCents, moneyTick } = usePrivacy();
   const points = report.trend.filter(point => point.netWorthCents !== null);
   const first = points[0];
   return <CardSurface className="insight-panel">
@@ -211,6 +217,7 @@ const currencyLabels = { CNY: 'CNY · 人民币', HKD: 'HKD · 港元', USD: 'US
 const choices = (labels: Record<string, string>) => Object.entries(labels).map(([key, label]) => <option key={key} value={key}>{label}</option>);
 
 function HoldingDialog({ editor: { action, item }, onClose }: { editor: Editor; onClose: () => void }) {
+  const { formatCents } = usePrivacy();
   const { data, updateData, notify, repository } = useLedger();
   const [currency, setCurrency] = useState(item?.currency ?? 'CNY');
   const [error, setError] = useState('');
@@ -252,7 +259,7 @@ function HoldingDialog({ editor: { action, item }, onClose }: { editor: Editor; 
   };
   return <Modal title={titles[action]} onClose={onClose}>
     <form onSubmit={submit} className="space-y-4">
-      {!full && item && <p className="break-words rounded-xl bg-slate-50 p-4 text-sm font-bold">{item.name} · {item.platform}<br />当前市值 {item.currency} {originalMoney(item.marketValueCents)}</p>}
+      {!full && item && <p className="break-words rounded-xl bg-slate-50 p-4 text-sm font-bold">{item.name} · {item.platform}<br />当前市值 {item.currency} {formatCents(item.marketValueCents).slice(1)}</p>}
       {action === 'delete' ? <p className="text-sm">确认删除该持仓？本月净资产将重新计算，历史月份保留。</p> : <>
         <div className="grid gap-4 sm:grid-cols-2">
           {full && <>
@@ -262,9 +269,9 @@ function HoldingDialog({ editor: { action, item }, onClose }: { editor: Editor; 
             <Field label="原币币种"><select className={inputClass} value={currency} onChange={e => setCurrency(e.target.value as AssetItem['currency'])}>{choices(currencyLabels)}</select></Field>
             <Field label="风险等级"><select className={inputClass} name="risk" defaultValue={item?.riskLevel}>{choices(RISK_LEVELS)}</select></Field>
             <Field label="流动性"><select className={inputClass} name="liquidity" defaultValue={item?.liquidity}>{choices(LIQUIDITY_LEVELS)}</select></Field>
-            <Field label={`投入成本（${currency}）`}><input className={inputClass} required name="cost" inputMode="decimal" defaultValue={item ? originalMoney(item.costCents) : ''} /></Field>
+            <Field label={`投入成本（${currency}）`}><input className={inputClass} required name="cost" inputMode="decimal" defaultValue={item ? item.costCents / 100 : ''} /></Field>
           </>}
-          <Field label={`当前市值（${currency}）`}><input className={inputClass} required name="value" inputMode="decimal" defaultValue={item ? originalMoney(item.marketValueCents) : ''} /></Field>
+          <Field label={`当前市值（${currency}）`}><input className={inputClass} required name="value" inputMode="decimal" defaultValue={item ? item.marketValueCents / 100 : ''} /></Field>
         </div>
         <p className="insight-caption">按原币填写，最多两位小数。固定折算：1 {currency} = {formatCents(CNY_RATES[currency])} 人民币。</p>
         {full && !!data.bankAccounts?.length && <Field label="绑定银行账户（仅人民币现金）" hint="绑定后仅使用银行实时余额参与汇总，该持仓的手工估值不再叠加。">
@@ -281,6 +288,8 @@ function HoldingDialog({ editor: { action, item }, onClose }: { editor: Editor; 
 }
 
 function Holdings({ report, open }: { report: AssetAnalysis; open: (editor: Editor) => void }) {
+  const { formatCents, text } = usePrivacy();
+  const originalMoney = (cents: number) => formatCents(cents).slice(1);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
   const [risk, setRisk] = useState('');
@@ -300,7 +309,7 @@ function Holdings({ report, open }: { report: AssetAnalysis; open: (editor: Edit
     {rows.length ? <table className="holding-table w-full text-left text-sm">
       <thead className="bg-slate-50 text-xs text-slate-500"><tr><th>持仓 / 托管平台</th><th>类别 / 风险与流动性</th><th>成本 / 市值（原币）</th><th>折合市值 / 占比</th><th>浮动盈亏 / 收益率</th><th>更新与管理</th></tr></thead>
       <tbody className="divide-y divide-slate-100">{rows.map(item => <tr key={item.id} className="hover:bg-slate-50/60">
-        <td><b>{item.name}</b><p className="insight-caption">{item.platform} · {item.currency}</p>{item.note && <p className="insight-caption">{item.note}</p>}</td>
+        <td><b>{item.name}</b><p className="insight-caption">{item.platform} · {item.currency}</p>{item.note && <p className="insight-caption">{text(item.note)}</p>}</td>
         <td><Badge tone="blue">{ASSET_CATEGORIES[item.category]}</Badge><p className="insight-caption">{RISK_LEVELS[item.riskLevel]} · {LIQUIDITY_LEVELS[item.liquidity]}</p></td>
         <td><span className="text-xs text-slate-500">成本 {originalMoney(item.costCents)}</span><p>市值 {originalMoney(item.marketValueCents)}</p></td>
         <td>{item.mirrored ? <Link to={`/accounts?account=${encodeURIComponent(item.linkedBankAccountId!)}`} className="font-bold text-brand">银行已计入 ↗</Link> : <><b>{formatCents(item.valueCnyCents)}</b><p className="insight-caption">占比 {percent(report.totalAssetsCents ? item.valueCnyCents / report.totalAssetsCents : 0)}</p></>}</td>

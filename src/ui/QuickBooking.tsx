@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
+import { usePrivacy } from './privacy';
 import { Link } from 'react-router-dom';
 import { AudioLines, ShieldCheck, Undo2, WandSparkles } from 'lucide-react';
 import {
   BENEFICIARY_LABELS, bookingBatches, calculateStatementRemaining, CAR_CATEGORIES, commitDrafts, draftErrors,
-  expenseDecision, formatCents, INCOME_TYPES, NATURE_LABELS, parseSpokenAmount, parseSpokenEntries, physicalSubjects,
+  expenseDecision, INCOME_TYPES, NATURE_LABELS, parseSpokenAmount, parseSpokenEntries, physicalSubjects,
   TRANSFER_KINDS, undoBatch, type BookingDraft, type DraftKind,
 } from '../domain';
 import { Badge, Button, cn, Field, inputClass, Modal } from './components';
@@ -15,6 +17,7 @@ export function BankOptions() {
 }
 
 export function StatementOptions() {
+  const { formatCents } = usePrivacy();
   const { data } = useLedger();
   return <>{data.statements.map(row => {
     const remaining = calculateStatementRemaining(row, data.repayments);
@@ -30,15 +33,16 @@ function DraftCard({ row, errors, patch, index }: {
 }) {
   const { data } = useLedger();
   const transfer = row.kind === 'bank_transfer' || row.kind === 'brokerage_transfer';
+  const { hidden } = usePrivacy();
   const decision = row.kind === 'expense' ? expenseDecision(data, row.description) : undefined;
   return <section className={cn('space-y-3 rounded-2xl border p-4', errors.length ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-slate-50')}>
-    <div className="flex items-start justify-between gap-2 text-sm font-bold"><span className="break-all">{index + 1}. {row.raw}</span>
+    <div className="flex items-start justify-between gap-2 text-sm font-bold"><span className="break-all">{index + 1}. {hidden ? '•••••' : row.raw}</span>
       <span className="shrink-0"><Badge tone={errors.length ? 'amber' : 'green'}>{errors.length ? '待补齐' : '可入账'}</Badge></span></div>
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
       <Field label="动作"><select className={inputClass} value={row.kind} onChange={e => patch({ kind: e.target.value as DraftKind, accountId: '', toAccountId: '', statementId: '' })}>
         {Object.entries(actions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
       <Field label="金额（元）"><input className={inputClass} inputMode="decimal" placeholder="请填写金额"
-        defaultValue={row.amountCents ? formatCents(row.amountCents).replace(/[¥,]/g, '') : ''} onChange={e => patch({ amountCents: parseSpokenAmount(e.target.value) })} /></Field>
+        defaultValue={row.amountCents ? row.amountCents / 100 : ''} onChange={e => patch({ amountCents: parseSpokenAmount(e.target.value) })} /></Field>
       <Field label="日期"><input className={cn(inputClass, 'min-w-0')} type="date" value={row.date} onChange={e => patch({ date: e.target.value })} /></Field>
       <Field label={transfer ? '转出账户' : row.kind === 'income' || row.kind === 'work_deposit' ? '收款账户' : '资金账户'}>
         <select className={inputClass} value={row.accountId} onChange={e => patch({ accountId: e.target.value })}>
@@ -121,8 +125,11 @@ function QuickDialog({ close }: { close: () => void }) {
   </Modal>;
 }
 
-export function QuickBooking() {
+export function QuickBooking({ toolbar = false }: { toolbar?: boolean }) {
   const [open, setOpen] = useState(false);
+  if (toolbar) return <><button className="wealth-tool" aria-label="快速记账" title="快速记账" onClick={() => setOpen(true)}>
+    <AudioLines size={18} /><span>快速记账</span></button>
+    {open && createPortal(<QuickDialog close={() => setOpen(false)} />, document.body)}</>;
   return <><Button onClick={() => setOpen(true)}><AudioLines size={18} />口语记账</Button>
     {open && <QuickDialog close={() => setOpen(false)} />}</>;
 }

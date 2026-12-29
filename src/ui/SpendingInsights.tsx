@@ -2,9 +2,10 @@ import { Link } from 'react-router-dom';
 import { ArrowUpRight, HeartPulse, Users, X } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
-  BENEFICIARY_LABELS, CATEGORIES, NATURE_LABELS, diagnoseSpending, formatCents, spendingAccounts, type Beneficiary, type SpendingAnalysis,
+  BENEFICIARY_LABELS, CATEGORIES, NATURE_LABELS, diagnoseSpending, spendingAccounts, type Beneficiary, type SpendingAnalysis,
 } from '../domain';
-import { cardLabel, Change, DistributionDonut, Meter, moneyTick, percent, tick } from './analyticsCharts';
+import { cardLabel, Change, DistributionDonut, Meter, percent, tick } from './analyticsCharts';
+import { usePrivacy } from './privacy';
 import { Badge, CardSurface, cn, TableWrap } from './components';
 import { useLedger } from './context';
 
@@ -18,21 +19,23 @@ export function HealthBadge({ rating }: { rating: string }) {
 
 export function DiagnosisPanel({ report }: { report: SpendingAnalysis }) {
   const { rating, summary, advice } = diagnoseSpending(report);
+  const { text } = usePrivacy();
   return <CardSurface className="insight-panel">
     <div className="flex flex-wrap items-center gap-2"><HeartPulse className="text-brand" size={21} />
       <h2>智能消费评估与建议</h2><HealthBadge rating={rating} />
     </div>
-    <p className="mt-3 text-sm font-semibold leading-6 text-slate-700">{summary}</p>
+    <p className="mt-3 text-sm font-semibold leading-6 text-slate-700">{text(summary)}</p>
     <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {advice.map(item => <article key={item.title} className="min-w-0 rounded-xl bg-slate-50 p-4">
         <h3 className="flex flex-wrap items-center gap-2"><Badge tone={tones[item.severity]}>{item.severity}</Badge>{item.title}</h3>
-        <p className="mt-2 break-words text-xs leading-5 text-slate-600">{item.detail}</p>
+        <p className="mt-2 break-words text-xs leading-5 text-slate-600">{text(item.detail)}</p>
       </article>)}
     </div>
   </CardSurface>;
 }
 
 export function NaturePanel({ report }: { report: SpendingAnalysis }) {
+  const { formatCents, moneyTick } = usePrivacy();
   const { breakdown, series, baseline, rigidCents, rigidShare, monthlyFixedCents, subscriptions, exceptional } = report.nature;
   const flexible = breakdown.find(row => row.key === 'occasional')!;
   return <CardSurface className="insight-panel">
@@ -97,6 +100,7 @@ export function FamilyPanel({ members, selected, onSelect }: {
   members: SpendingAnalysis['members']; selected?: Beneficiary; onSelect: (key?: Beneficiary) => void;
 }) {
   const { data } = useLedger();
+  const { formatCents } = usePrivacy();
   const active = members.find(row => row.key === selected);
   const toggle = (key: Beneficiary) => onSelect(key === selected ? undefined : key);
   return <CardSurface className="insight-panel">

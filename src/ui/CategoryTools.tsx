@@ -3,11 +3,12 @@ import { BookOpen, Check, ChevronRight, Plus, Tags, Trash2 } from 'lucide-react'
 import {
   appendTransactions, BENEFICIARY_LABELS, canBackfill, CATEGORIES, categoryRules, classifyExpense, confirmCategory, deleteCategoryRule,
   CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingAccounts, spendingProfile,
-  formatCents, matchCategoryRule, needsCategory, parseMoneyToCents, reviewStatusForImport, saveCategoryRule,
+  matchCategoryRule, needsCategory, parseMoneyToCents, reviewStatusForImport, saveCategoryRule,
   type Category, type CategoryRule, type LedgerData, type SpendingProfile, type Transaction,
 } from '../domain';
 import { Badge, Button, cn, Field, inputClass, Modal, StatusBadge } from './components';
 import { useLedger } from './context';
+import { usePrivacy } from './privacy';
 
 const newRule = () => ({ id: crypto.randomUUID(), createdAt: new Date().toISOString() });
 const matchLabels = { exact: '完整商户名', keyword: '自定义关键词' };
@@ -66,6 +67,7 @@ function ProfileFields({ value, onChange, optional = false }: {
 }
 
 function IdentifyExpense({ row, onSaved }: { row: Transaction; onSaved: () => void }) {
+  const { formatCents } = usePrivacy();
   const { data } = useLedger();
   const { busy, save } = useSave();
   const [category, setCategory] = useState(row.category);
@@ -111,6 +113,7 @@ function IdentifyExpense({ row, onSaved }: { row: Transaction; onSaved: () => vo
 }
 
 export function CategoryDialog({ onClose, target }: { onClose: () => void; target?: Transaction }) {
+  const { formatCents } = usePrivacy();
   const { data } = useLedger();
   const [id, setId] = useState('');
   const rows = data.transactions.filter(needsCategory).sort((a, b) => b.transactionDate.localeCompare(a.transactionDate));
@@ -181,6 +184,7 @@ export function ManualExpense({ onClose, initial }: { onClose: () => void; initi
   const { data } = useLedger();
   const { save, busy } = useSave();
   const cards = spendingAccounts(data).filter(card => card.status === 'active');
+  const { text } = usePrivacy();
   const [cardId, setCard] = useState(initial?.cardId ?? cards[0]?.id ?? '');
   const [date, setDate] = useState(initial?.date ?? new Date().toISOString().slice(0, 10));
   const [period, setPeriod] = useState('');
@@ -205,7 +209,7 @@ export function ManualExpense({ onClose, initial }: { onClose: () => void; initi
     categoryConfidence: category ? 'confirmed' : decision.categoryConfidence, sourceStatus: 'imported', reviewStatus,
   }]), '消费已添加', onClose);
   return <Modal title="手工新增消费" onClose={onClose}>
-    {initial && <p className="mb-3 text-xs text-slate-500">{initial.note} · 按折合人民币记账，预计回赠不计入实际收益。</p>}
+    {initial && <p className="mb-3 text-xs text-slate-500">{text(initial.note)} · 按折合人民币记账，预计回赠不计入实际收益。</p>}
     <div className="grid gap-4 sm:grid-cols-2">
       <Field label="商户名称"><input className={inputClass} value={merchant} onChange={e => setMerchant(e.target.value)} /></Field>
       <Field label="金额（元）"><input className={inputClass} value={amount} type="number" step="0.01" min="0.01" onChange={e => setAmount(e.target.value)} /></Field>
@@ -227,12 +231,12 @@ export function ManualExpense({ onClose, initial }: { onClose: () => void; initi
   </Modal>;
 }
 
-export function LedgerTools() {
+export function LedgerTools({ rulesOnly = false }: { rulesOnly?: boolean }) {
   const [panel, setPanel] = useState<'rules' | 'manual'>();
   return <div className="flex flex-wrap items-center gap-2">
     <CategoryInbox />
     <Button variant="soft" onClick={() => setPanel('rules')}><BookOpen size={16} />分类学习规则库</Button>
-    <Button onClick={() => setPanel('manual')}><Plus size={16} />新增消费</Button>
+    {!rulesOnly && <Button onClick={() => setPanel('manual')}><Plus size={16} />新增消费</Button>}
     {panel === 'rules' && <RuleLibrary onClose={() => setPanel(undefined)} />}
     {panel === 'manual' && <ManualExpense onClose={() => setPanel(undefined)} />}
   </div>;

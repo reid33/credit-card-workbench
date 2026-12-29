@@ -57,7 +57,7 @@ it('shares the task count across the bell, card center and dashboard and resolve
   await click('保存', host.querySelector('form')!);
   // The newly documented balance is already overdue: P2 is replaced by P0.
   expect(bell().textContent).toBe(String(count - 1));
-  await act(async () => host.querySelector<HTMLElement>('[aria-label="财务总览"]')!.click());
+  await act(async () => host.querySelector<HTMLElement>('[aria-label="财富总览"]')!.click());
   expect(button('财务待办', host).textContent).toContain(`${count - 1} 项`);
   await click('财务待办', host);
   expect(document.body.textContent).not.toContain('缺失账单');
@@ -103,8 +103,8 @@ it('prefills a foreign purchase, books RMB through normal review and keeps estim
 });
 
 it('previews allocation deviations, enforces a 100% total and persists revised targets and principles', async () => {
-  await act(async () => host.querySelector<HTMLElement>('[aria-label="账户与资产"]')!.click());
-  await click('资产与净资产');
+  await act(async () => host.querySelector<HTMLElement>('[aria-label="资产与财富"]')!.click());
+  await click('投资与配置');
   expect(host.textContent).toContain('其他 / 待解释变动');
   await click('编辑目标');
   await fill('cash', '25');
@@ -114,8 +114,8 @@ it('previews allocation deviations, enforces a 100% total and persists revised t
   await fill('principles', '每季复核\n保持流动性');
   expect(host.textContent).toContain('调整预览');
   await click('保存目标');
-  await click('账目稽核员');
-  await click('资产与净资产');
+  await click('账目稽核');
+  await click('投资与配置');
   expect(host.textContent).toContain('个人目标 9 个月');
   expect(host.textContent).toContain('保持流动性');
   await click('编辑目标');

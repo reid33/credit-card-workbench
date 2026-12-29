@@ -1,13 +1,15 @@
-import type { ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { ChevronDown, Eye, EyeOff, Layers } from 'lucide-react';
+import { usePrivacy } from './privacy';
 import { AlertTriangle, ArrowDownToLine, ArrowUpRight, BarChart3, BookOpen, CalendarClock, ChevronRight, CircleHelp, CreditCard, Database, FileUp, Landmark, LayoutDashboard, Menu, ReceiptText, RotateCcw, Settings2, ShieldCheck, Tags, WalletCards, X } from 'lucide-react';
 import type { Card, CoverageStatus, StatementPaymentStatus, Transaction } from '../domain';
-import { coverageLabel, feeLabel, formatCents } from '../domain';
+import { coverageLabel, feeLabel } from '../domain';
 
 export const cn = (...classes: Array<string | false | undefined>) => classes.filter(Boolean).join(' ');
 
-export function Button({ children, variant = 'primary', className, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'soft' | 'ghost' | 'danger' }) {
-  const styles = { primary: 'bg-brand text-white hover:bg-brand/90 shadow-sm', soft: 'bg-brand/10 text-brand hover:bg-brand/15', ghost: 'text-slate-600 hover:bg-slate-100', danger: 'bg-red-50 text-red-600 hover:bg-red-100' };
+export function Button({ children, variant = 'primary', className, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'soft' | 'secondary' | 'ghost' | 'danger' }) {
+  const styles = { primary: 'bg-brand text-white hover:bg-brand/90 shadow-sm', soft: 'bg-brand/10 text-brand hover:bg-brand/15', secondary: 'border border-slate-200 bg-slate-50 text-ink hover:border-brand hover:text-brand', ghost: 'text-slate-600 hover:bg-slate-100', danger: 'bg-red-50 text-red-600 hover:bg-red-100' };
   return <button className={cn('inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50', styles[variant], className)} {...props}>{children}</button>;
 }
 
@@ -17,7 +19,7 @@ export function Badge({ children, tone = 'slate' }: { children: ReactNode; tone?
 }
 
 export function CardSurface({ children, className }: { children: ReactNode; className?: string }) {
-  return <section className={cn('rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card', className)}>{children}</section>;
+  return <section className={cn('surface rounded-2xl p-5', className)}>{children}</section>;
 }
 
 export function SectionHeading({ eyebrow, title, description, action }: { eyebrow?: string; title: string; description?: string; action?: ReactNode }) {
@@ -25,10 +27,31 @@ export function SectionHeading({ eyebrow, title, description, action }: { eyebro
 }
 
 export function Modal({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm"><div className={cn('max-h-[92vh] w-full overflow-auto rounded-3xl bg-white p-6 shadow-2xl', wide ? 'max-w-3xl' : 'max-w-lg')}><div className="mb-5 flex items-center justify-between"><h3 className="text-lg font-extrabold text-ink">{title}</h3><button onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={19} /></button></div>{children}</div></div>;
+  const heading = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const { hidden } = usePrivacy();
+  useEffect(() => {
+    const previous = document.activeElement;
+    panel.current?.focus();
+    return () => { if (previous instanceof HTMLElement) previous.focus({ preventScroll: true }); };
+  }, []);
+  return <div data-private={hidden} className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm">
+    <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={heading} tabIndex={-1}
+      onKeyDown={event => {
+        if (event.key === 'Escape') { event.stopPropagation(); onClose(); }
+        if (event.key !== 'Tab') return;
+        const items = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled,a[href],input:enabled,textarea:enabled,select:enabled');
+        const first = items[0], last = items[items.length - 1];
+        if (event.shiftKey && (event.target === first || event.target === panel.current)) { event.preventDefault(); last?.focus(); }
+        if (!event.shiftKey && event.target === last) { event.preventDefault(); first?.focus(); }
+      }} className={cn('max-h-[92vh] w-full overflow-auto rounded-2xl bg-white p-5 shadow-lg sm:p-6', wide ? 'max-w-3xl' : 'max-w-lg')}>
+      <div className="mb-5 flex items-center justify-between"><h3 id={heading} className="text-lg font-extrabold text-ink">{title}</h3>
+        <button aria-label="关闭" onClick={onClose} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={19} /></button></div>{children}
+    </div></div>;
 }
 
 export function Money({ cents, muted = false, positive = false }: { cents: number; muted?: boolean; positive?: boolean }) {
+  const { formatCents } = usePrivacy();
   return <span className={cn('font-extrabold tabular-nums', muted && 'text-slate-400', positive && cents > 0 && 'text-emerald-600')}>{formatCents(cents)}</span>;
 }
 
@@ -63,46 +86,49 @@ export const NavIcon = ({ name }: { name: string }) => {
   return <Icon size={18} />;
 };
 
-export function AppShell({ children, notifications, mode, onModeChange, onResetDemo, syncing }: { children: ReactNode; notifications?: ReactNode; mode: 'demo' | 'personal'; onModeChange: (mode: 'demo' | 'personal') => void; onResetDemo: () => void; syncing?: boolean }) {
+const links = [
+  { to: '/', label: '财富总览', compact: '总览', icon: 'dashboard', paths: ['/'] },
+  { to: '/assets', label: '资产与财富', compact: '财富', icon: 'assets', paths: ['/assets', '/accounts', '/audit'] },
+  { to: '/analytics', label: '收支与消费', compact: '收支', icon: 'analytics', paths: ['/analytics', '/entities', '/ledger'] },
+  { to: '/cards', label: '信用卡', compact: '信用卡', icon: 'cards', paths: ['/cards', '/statements'] },
+  { to: '/import', label: '数据管理', compact: '数据', icon: 'import', paths: ['/import'] },
+];
+
+export function AppShell({ children, booking, notifications, mode, onModeChange, onResetDemo, syncing, onPrivacy }: {
+  children: ReactNode; booking: ReactNode; notifications: ReactNode; mode: 'demo' | 'personal';
+  onModeChange: (mode: 'demo' | 'personal') => void; onResetDemo: () => void; syncing: boolean; onPrivacy: () => void;
+}) {
   const { pathname } = useLocation();
-  const links = [
-    { to: '/', label: '财务总览', compact: '总览', icon: 'dashboard' },
-    { to: '/analytics', label: '消费分析', compact: '分析', icon: 'analytics' },
-    { to: '/entities', label: '主体账本', compact: '主体', icon: 'entities' },
-    { to: '/accounts', label: '账户与资产', compact: '账户', icon: 'assets' },
-    { to: '/ledger', label: '消费流水', compact: '流水', icon: 'ledger' },
-    { to: '/cards', label: '信用卡中心', compact: '信用卡', icon: 'cards' },
-    { to: '/import', label: '导入与备份', compact: '导入', icon: 'import' },
-  ];
-  return <div className="min-h-screen bg-mist text-ink tabular-nums">
-    <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur">
-      <div className="mx-auto flex max-w-[1500px] flex-wrap items-center justify-between gap-y-2 px-4 py-2.5 md:px-8 xl:flex-nowrap xl:px-5 xl:py-4">
-        <div className="flex shrink-0 items-center gap-2.5 whitespace-nowrap">
-          <div className="hidden h-9 w-9 place-items-center rounded-xl bg-brand text-white shadow-md shadow-brand/20 sm:grid"><BarChart3 size={20} /></div>
-          <div><div className="text-sm font-black"><span className="hidden sm:inline">财务全景 · </span><span className="text-brand">SpendLens</span></div>
-            <div className="hidden items-center gap-1 text-[11px] text-slate-500 sm:flex" title="账本存储于当前浏览器的 IndexedDB，可随时导出 JSON 备份。"><ShieldCheck size={13} className="text-mint" />仅保存在本机</div>
-          </div>
+  const { hidden } = usePrivacy();
+  const [menu, setMenu] = useState(false);
+  return <div className="min-h-screen bg-mist text-ink" data-private={hidden}>
+    <header className="wealth-header">
+      <div className="wealth-bar">
+        <div className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setMenu(false); }}
+          onKeyDown={e => { if (e.key === 'Escape') setMenu(false); }}>
+          <button className="wealth-logo" aria-expanded={menu} onClick={() => setMenu(!menu)} title="账本模式与演示数据">
+            <Layers size={27} strokeWidth={1.7} /><span>SpendLens<small>{mode === 'demo' ? '演示模式' : '个人模式'} · 仅本机</small></span><ChevronDown size={14} />
+          </button>
+          {menu && <div className="book-menu surface">
+            {(['demo', 'personal'] as const).map(value => <button key={value} aria-pressed={mode === value} onClick={() => { setMenu(false); onModeChange(value); }}>
+              <ShieldCheck size={16} />{value === 'demo' ? '演示模式' : '个人模式'}</button>)}
+            {mode === 'demo' && <button disabled={syncing} onClick={() => { setMenu(false); onResetDemo(); }}><RotateCcw size={16} />重置演示数据</button>}
+          </div>}
         </div>
-        <nav aria-label="主导航" className="order-last grid w-full grid-cols-7 gap-0.5 border-t border-slate-100 pt-2 md:flex md:justify-between md:gap-1 xl:order-none xl:w-auto xl:border-0 xl:pt-0">
-          {links.map(link => <NavLink key={link.to} to={link.to} end={link.to === '/'} aria-label={link.label} className={({ isActive }) => cn(
-            'flex flex-col items-center gap-1 whitespace-nowrap rounded-xl py-1.5 text-[11px] font-bold transition md:flex-row md:px-1 md:py-2 md:text-xs lg:px-2 lg:text-[13px] 2xl:px-3 2xl:text-sm',
-            isActive || (link.to === '/accounts' && ['/assets', '/audit'].includes(pathname)) ? 'bg-brand text-white shadow-md shadow-brand/15' : 'text-slate-500 hover:bg-slate-100 hover:text-ink',
-          )}><NavIcon name={link.icon} /><span className="md:hidden">{link.compact}</span><span className="hidden md:inline">{link.label}</span></NavLink>)}
+        <nav aria-label="主导航" className="wealth-nav">
+          {links.map(link => <Link key={link.to} to={link.to} aria-label={link.label} aria-current={link.paths.includes(pathname) ? 'page' : undefined}>
+            <NavIcon name={link.icon} /><span>{link.label}</span><small>{link.compact}</small></Link>)}
         </nav>
-        <div className="flex shrink-0 items-center gap-1 whitespace-nowrap sm:gap-2">
-          <div className="flex rounded-xl bg-slate-100 p-1">
-            {(['demo', 'personal'] as const).map(value => <button key={value} onClick={() => onModeChange(value)} aria-pressed={mode === value}
-              className={cn('rounded-lg px-2 py-1.5 text-xs font-bold transition sm:px-3', mode === value ? 'bg-white text-brand shadow-sm' : 'text-slate-500')}>
-              {value === 'demo' ? '演示模式' : '个人模式'}
-            </button>)}
-          </div>
-          {mode === 'demo' && <button className="rounded-xl p-2 text-slate-500 hover:bg-slate-100" onClick={onResetDemo} disabled={syncing} title="重置演示数据"><RotateCcw size={16} /></button>}
-          <NavLink to="/import" className="hidden rounded-xl p-2 text-slate-500 hover:bg-slate-100 sm:block" title="设置"><Settings2 size={17} /></NavLink>
+        <div className="wealth-tools" role="group" aria-label="常用工具">
+          <Link className="wealth-tool" aria-label="刷卡速查" title="刷卡速查" to="/cards?tab=cashback"><CreditCard size={18} /><span>刷卡速查</span></Link>
+          {!syncing && booking}
+          <button className="wealth-tool" aria-label="隐私遮蔽" title={hidden ? '显示金额' : '隐私遮蔽'} aria-pressed={hidden} onClick={onPrivacy}>
+            {hidden ? <EyeOff size={19} /> : <Eye size={19} />}</button>
           {notifications}
         </div>
       </div>
     </header>
-    <main className="mx-auto max-w-[1500px] px-4 py-5 md:px-8 md:py-7">
+    <main className="wealth-main">
       {syncing && <div className="mb-4 rounded-xl bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700">正在读取本地账本…</div>}
       {children}
     </main>
@@ -117,10 +143,11 @@ export function KpiCard({ title, value, detail, icon: Icon, tone = 'blue', onCli
 export function TableWrap({ children }: { children: ReactNode }) { return <div className="overflow-x-auto">{children}</div>; }
 
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
-  return <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">{label}</span>{children}{hint && <span className="mt-1 block text-[11px] text-slate-400">{hint}</span>}</label>;
+  const { text } = usePrivacy();
+  return <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">{label}</span>{children}{hint && <span className="mt-1 block text-[11px] text-slate-400">{text(hint)}</span>}</label>;
 }
 
-export const inputClass = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-ink outline-none transition placeholder:text-slate-300 focus:border-brand focus:ring-4 focus:ring-brand/10';
+export const inputClass = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-ink transition-colors placeholder:text-slate-400 focus:border-brand';
 
 export function formatTransactionType(type: Transaction['type']): string { return ({ expense: '消费', refund: '退款', repayment: '还款', utility_payment: '缴费', annual_fee: '年费', interest: '利息', late_fee: '违约金', installment_fee: '分期手续费', excluded: '撤销/排除' })[type]; }
 export { AlertTriangle, ArrowDownToLine, ArrowUpRight, BarChart3, BookOpen, CalendarClock, ChevronRight, Database, FileUp, Menu, ReceiptText, Settings2, Tags, feeLabel };

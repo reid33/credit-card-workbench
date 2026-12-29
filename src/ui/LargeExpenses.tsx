@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { spendingAccounts } from '../domain';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, Check, ChevronDown, ScanLine } from 'lucide-react';
-import { BENEFICIARY_LABELS, CATEGORIES, formatCents, isConfirmedExpense, NATURE_LABELS, SPENDING_TIERS, type SpendingAnalysis } from '../domain';
+import { BENEFICIARY_LABELS, CATEGORIES, isConfirmedExpense, NATURE_LABELS, SPENDING_TIERS, type SpendingAnalysis } from '../domain';
+import { usePrivacy } from './privacy';
 import { WorkTransfer } from './WorkLedger';
 import { Badge, Button, CardSurface, StatusBadge } from './components';
 import { cardLabel, colors, Contributions, percent, SpendingChart } from './analyticsCharts';
@@ -11,6 +12,7 @@ import { useLedger } from './context';
 type Large = SpendingAnalysis['large'];
 
 function LargeList({ large }: { large: Large }) {
+  const { formatCents } = usePrivacy();
   const { data, updateData, notify } = useLedger();
   const [expanded, setExpanded] = useState(false);
   const [reviewOnly, setReviewOnly] = useState(false);
@@ -75,6 +77,7 @@ export function LargeExpenses({ large, months, cardId, threshold, onThreshold }:
   large: Large; months: string[]; cardId?: string; threshold: number; onThreshold: (value: number) => void;
 }) {
   const { data } = useLedger();
+  const { formatCents } = usePrivacy();
   const advances = data.transactions.filter(row => row.type === 'expense' && row.isWorkAdvance && row.amountCents > threshold
     && months.includes(row.transactionDate.slice(0, 7)) && (!cardId || row.cardId === cardId));
   const daily = large.daily.length > 0;

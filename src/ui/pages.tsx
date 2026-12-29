@@ -9,6 +9,7 @@ import { WorkTransfer } from './WorkLedger';
 import { BankOptions } from './QuickBooking';
 import { CollectionGuide } from './CollectionGuide';
 import { MailBillImporter } from './MailBillImporter';
+import { AnnualFeeBanner, BatchCardEditorModal, CardTransactionsModal } from './CardDetailPanel';
 import { addTransfer, checkCents, parseMoneyToCents, spendingAccounts } from '../domain';
 import type { Card, Category, CoverageStatus, LedgerData, Statement, Transaction } from '../domain';
 import { importedReviewStatus, parseImportedRows, parseMarkdownTable, rowsToTransactions, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
@@ -36,14 +37,70 @@ export function CardsPage() {
   const { formatCents } = usePrivacy();
   const { data, updateData, notify } = useLedger();
   const [showForm, setShowForm] = useState(false);
+  const [showBatchEdit, setShowBatchEdit] = useState(false);
   const [editing, setEditing] = useState<Card>();
+  const [inspecting, setInspecting] = useState<Card>();
   const [showArchived, setShowArchived] = useState(false);
   const fees = data.transactions.filter((item) => ['annual_fee', 'interest', 'late_fee', 'installment_fee'].includes(item.type));
   const saveCard = (form: CardFormState) => { const card: Card = { ...editing, id: editing?.id ?? uid('card'), bankName: form.bankName, cardName: form.cardName, last4: form.last4, creditLimitCents: Math.round(Number(form.creditLimit || 0) * 100), billingDay: Number(form.billingDay) || undefined, dueDay: Number(form.dueDay) || undefined, annualFeeMonth: Number(form.annualFeeMonth) || undefined, waiverRuleText: form.waiverRuleText || undefined, waiverManualProgress: editing?.waiverManualProgress, tags: form.tags.split(',').map((tag) => tag.trim()).filter(Boolean), status: editing?.status ?? 'active', themeColor: form.themeColor }; void updateData({ ...data, cards: editing ? data.cards.map((item) => item.id === card.id ? card : item) : [...data.cards, card] }); setShowForm(false); setEditing(undefined); notify(editing ? '卡片资料已更新' : '卡片已新增'); };
   const archive = async (card: Card) => { await updateData({ ...data, cards: data.cards.map((item) => item.id === card.id ? { ...item, status: item.status === 'archived' ? 'active' : 'archived' } : item) }); notify(card.status === 'archived' ? '卡片已恢复' : '卡片已归档，历史流水仍保留'); };
   const visible = data.cards.filter((card) => showArchived || card.status === 'active');
-  return <div className="space-y-6"><SectionHeading eyebrow="cards & annual fees" title="卡片与年费管理" description="管理额度、刷免进度和需要跟进的费用。归档只改变卡片状态，不会删除历史。" action={<div className="flex gap-2"><Button variant="soft" onClick={() => setShowArchived((value) => !value)}>{showArchived ? '隐藏已归档' : '显示已归档'}</Button><Button onClick={() => { setEditing(undefined); setShowForm(true); }}><Plus size={17} />新增卡片</Button></div>} /><div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{visible.map((card) => { const progress = card.waiverManualProgress; const systemCount = data.transactions.filter((item) => item.cardId === card.id && item.type === 'expense').length; return <CardSurface key={card.id} className={cn(card.status === 'archived' && 'opacity-70')}><div className="-mx-5 -mt-5 mb-5 h-2 rounded-t-2xl" style={{ backgroundColor: card.themeColor }} /><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold text-slate-400">{card.bankName}</p><h3 className="mt-1 font-extrabold text-ink">{card.cardName}</h3><p className="mt-1 text-xs font-bold tracking-widest text-slate-400">•••• {card.last4}</p></div><Badge tone={card.status === 'active' ? 'green' : 'slate'}>{card.status === 'active' ? '使用中' : '已归档'}</Badge></div><div className="mt-5 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3"><div><p className="text-xs text-slate-400">信用额度</p><p className="mt-1 text-sm font-black">{card.creditLimitCents > 0 ? formatCents(card.creditLimitCents) : '待补充'}</p></div><div><p className="text-xs text-slate-400">年费节点</p><p className="mt-1 text-sm font-black">{card.annualFeeMonth ? `预计 ${card.annualFeeMonth} 月` : '待补充'}</p></div></div><div className="mt-4 flex flex-wrap gap-1.5">{card.tags.map((tag) => <Badge key={tag} tone={tag.includes('待') ? 'amber' : 'slate'}>{tag}</Badge>)}</div>{progress && <div className="mt-4"><div className="mb-2 flex justify-between text-xs font-bold text-slate-500"><span>人工刷免进度</span><span>{progress.completed.toLocaleString()} / {progress.target.toLocaleString()}</span></div><Progress value={progress.completed / progress.target * 100} color="bg-mint" /><p className="mt-2 text-xs text-slate-400">系统内消费笔数参考：{systemCount} 笔（不替代人工核定）</p></div>}{!progress && card.waiverRuleText && <p className="mt-4 text-xs text-slate-500">刷免规则：{card.waiverRuleText} · 系统消费笔数参考 {systemCount} 笔</p>}<div className="mt-5 flex justify-end gap-1 border-t border-slate-100 pt-3"><Button variant="ghost" className="px-2 text-xs" onClick={() => { setEditing(card); setShowForm(true); }}>编辑</Button><Button variant="ghost" className="px-2 text-xs" onClick={() => void archive(card)}>{card.status === 'archived' ? '恢复' : '归档'}<Archive size={14} /></Button></div></CardSurface>; })}</div>{!visible.length && <EmptyState title="还没有卡片" detail="添加第一张卡片，开始建立本地账本。" />}
-    <CardSurface><SectionHeading eyebrow="fee register" title="异常费用跟踪台账" description="费用状态流转后，不会在驾驶舱重复告警。" />{fees.length ? <TableWrap><table className="w-full min-w-[680px] text-left text-sm"><thead className="border-b border-slate-100 text-xs text-slate-400"><tr><th className="pb-3">费用项目</th><th className="pb-3">卡片</th><th className="pb-3">日期</th><th className="pb-3">金额</th><th className="pb-3">状态流转</th></tr></thead><tbody className="divide-y divide-slate-100">{fees.map((item) => <tr key={item.id}><td className="py-3 font-bold">{displayFeeLabel(item.type)}</td><td className="py-3"><CardIdentity card={data.cards.find((card) => card.id === item.cardId)} /></td><td className="py-3 text-slate-500">{item.transactionDate}</td><td className="py-3"><Money cents={item.amountCents} /></td><td className="py-3"><select value={item.feeStatus ?? 'discovered'} onChange={(event) => void updateData({ ...data, transactions: data.transactions.map((tx) => tx.id === item.id ? { ...tx, feeStatus: event.target.value as Transaction['feeStatus'] } : tx) })} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold"><option value="discovered">已发现</option><option value="pending_check">待核实</option><option value="resolved">已解决</option><option value="refunded">已退回</option></select></td></tr>)}</tbody></table></TableWrap> : <EmptyState title="没有异常费用" detail="导入年费、利息或违约金后，状态台账会出现在这里。" />}</CardSurface>{showForm && <CardForm initial={editing} onSave={saveCard} onClose={() => { setShowForm(false); setEditing(undefined); }} />}</div>;
+  return <div className="space-y-6">
+    <SectionHeading
+      eyebrow="cards & annual fees"
+      title="卡片与年费管理"
+      description="点击任意一张卡片即可查看该卡近期及全部消费记录；支持一次性批量补全所有卡片的额度、还款日与年费节点。"
+      action={<div className="flex flex-wrap gap-2">
+        <Button variant="soft" onClick={() => setShowBatchEdit(true)}><SlidersHorizontal size={15} />批量补全卡片信息</Button>
+        <Button variant="soft" onClick={() => setShowArchived((value) => !value)}>{showArchived ? '隐藏已归档' : '显示已归档'}</Button>
+        <Button onClick={() => { setEditing(undefined); setShowForm(true); }}><Plus size={17} />新增卡片</Button>
+      </div>}
+    />
+    <AnnualFeeBanner onBatchEdit={() => setShowBatchEdit(true)} />
+    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{visible.map((card) => {
+      const progress = card.waiverManualProgress;
+      const cardTxs = data.transactions.filter((item) => item.cardId === card.id);
+      const expenseTxs = cardTxs.filter((item) => item.type === 'expense');
+      const systemCount = expenseTxs.length;
+      const totalExpenseCents = expenseTxs.reduce((sum, item) => sum + item.amountCents, 0);
+      return <CardSurface key={card.id} className={cn('cursor-pointer transition hover:border-brand/50 hover:shadow-md', card.status === 'archived' && 'opacity-70')}>
+        <div onClick={() => setInspecting(card)}>
+          <div className="-mx-5 -mt-5 mb-5 h-2 rounded-t-2xl" style={{ backgroundColor: card.themeColor }} />
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold text-slate-400">{card.bankName}</p>
+              <h3 className="mt-1 font-extrabold text-ink">{card.cardName}</h3>
+              <p className="mt-1 text-xs font-bold tracking-widest text-slate-400">•••• {card.last4}</p>
+            </div>
+            <Badge tone={card.status === 'active' ? 'green' : 'slate'}>{card.status === 'active' ? '使用中' : '已归档'}</Badge>
+          </div>
+          <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3">
+            <div><p className="text-[11px] text-slate-400">信用额度</p><p className="mt-1 text-xs font-black">{card.creditLimitCents > 0 ? formatCents(card.creditLimitCents) : '待补充'}</p></div>
+            <div><p className="text-[11px] text-slate-400">账单/还款日</p><p className="mt-1 text-xs font-black">{card.billingDay || card.dueDay ? `${card.billingDay ?? '-'} / ${card.dueDay ?? '-'}日` : '待补充'}</p></div>
+            <div><p className="text-[11px] text-slate-400">年费节点</p><p className="mt-1 text-xs font-black">{card.annualFeeMonth ? `预计 ${card.annualFeeMonth} 月` : '待补充'}</p></div>
+          </div>
+          <div className="mt-3 flex items-center justify-between rounded-lg bg-brand/5 px-3 py-2 text-xs">
+            <span className="font-semibold text-slate-600">已录消费 {systemCount} 笔 · 合计 {formatCents(totalExpenseCents)}</span>
+            <span className="font-bold text-brand">查看明细 →</span>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-1.5">{card.tags.map((tag) => <Badge key={tag} tone={tag.includes('待') ? 'amber' : 'slate'}>{tag}</Badge>)}</div>
+          {progress && <div className="mt-4"><div className="mb-2 flex justify-between text-xs font-bold text-slate-500"><span>人工刷免进度</span><span>{progress.completed.toLocaleString()} / {progress.target.toLocaleString()}</span></div><Progress value={progress.completed / progress.target * 100} color="bg-mint" /><p className="mt-2 text-xs text-slate-400">系统内消费笔数参考：{systemCount} 笔（不替代人工核定）</p></div>}
+          {!progress && card.waiverRuleText && <p className="mt-3 text-xs text-slate-500">刷免规则：{card.waiverRuleText}</p>}
+        </div>
+        <div className="mt-4 flex justify-between border-t border-slate-100 pt-3">
+          <Button variant="soft" className="px-2.5 py-1 text-xs" onClick={() => setInspecting(card)}>消费记录 ({cardTxs.length})</Button>
+          <div className="flex gap-1">
+            <Button variant="ghost" className="px-2 text-xs" onClick={() => { setEditing(card); setShowForm(true); }}>编辑</Button>
+            <Button variant="ghost" className="px-2 text-xs" onClick={() => void archive(card)}>{card.status === 'archived' ? '恢复' : '归档'}<Archive size={14} /></Button>
+          </div>
+        </div>
+      </CardSurface>;
+    })}</div>{!visible.length && <EmptyState title="还没有卡片" detail="添加第一张卡片，开始建立本地账本。" />}
+    <CardSurface><SectionHeading eyebrow="fee register" title="异常费用跟踪台账" description="仅跟踪真实年费、利息、违约金等费用项；状态流转后不会重复告警。" />{fees.length ? <TableWrap><table className="w-full min-w-[680px] text-left text-sm"><thead className="border-b border-slate-100 text-xs text-slate-400"><tr><th className="pb-3">费用项目</th><th className="pb-3">卡片</th><th className="pb-3">日期</th><th className="pb-3">金额</th><th className="pb-3">状态流转</th></tr></thead><tbody className="divide-y divide-slate-100">{fees.map((item) => <tr key={item.id}><td className="py-3 font-bold">{displayFeeLabel(item.type)}</td><td className="py-3"><CardIdentity card={data.cards.find((card) => card.id === item.cardId)} /></td><td className="py-3 text-slate-500">{item.transactionDate}</td><td className="py-3"><Money cents={item.amountCents} /></td><td className="py-3"><select value={item.feeStatus ?? 'discovered'} onChange={(event) => void updateData({ ...data, transactions: data.transactions.map((tx) => tx.id === item.id ? { ...tx, feeStatus: event.target.value as Transaction['feeStatus'] } : tx) })} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold"><option value="discovered">已发现</option><option value="pending_check">待核实</option><option value="resolved">已解决</option><option value="refunded">已退回</option></select></td></tr>)}</tbody></table></TableWrap> : <EmptyState title="没有异常费用" detail="导入年费、利息或违约金后，状态台账会出现在这里。" />}</CardSurface>
+    {showForm && <CardForm initial={editing} onSave={saveCard} onClose={() => { setShowForm(false); setEditing(undefined); }} />}
+    {showBatchEdit && <BatchCardEditorModal onClose={() => setShowBatchEdit(false)} />}
+    {inspecting && <CardTransactionsModal card={inspecting} transactions={data.transactions} onEditCard={() => { setEditing(inspecting); setShowForm(true); }} onClose={() => setInspecting(undefined)} />}
+  </div>;
 }
 
 interface StatementFormState { cardId: string; period: string; balance: string; minimum: string; dueDate: string; coverage: CoverageStatus; remaining: string; balanceAsOf: string; note: string; }

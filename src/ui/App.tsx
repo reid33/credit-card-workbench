@@ -25,7 +25,7 @@ function ScrollToTop() {
   return null;
 }
 
-const cardTabs = { '/cards?tab=cashback': '刷卡策略', '/cards?tab=rewards': '积分与权益', '/cards': '卡片与年费', '/cards?tab=statements': '账单与还款', '/cards?tab=value': '年度价值' };
+const cardTabs = { '/cards': '卡片与年费', '/cards?tab=statements': '账单与还款', '/cards?tab=rewards': '积分与权益', '/cards?tab=value': '年度价值', '/cards?tab=cashback': '刷卡策略' };
 const financeTabs = { '/assets': '投资与配置', '/accounts': '银行账户与收支', '/audit': '账目稽核' };
 const spendingTabs = { '/analytics': '深度消费分析', '/entities': '主体账本与爱车', '/entities?tab=work': '单位往来专项', '/ledger': '全部流水' };
 const dataTabs = { '/import': '多平台采集与导入', '/import?tab=backup': '备份与学习规则' };

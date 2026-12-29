@@ -325,7 +325,11 @@ export function MailBillImporter({
             continue;
           }
           seen.add(sig);
-          const txs = rowsToTransactions([row], cardId, batchId, data.settings);
+          const txs = rowsToTransactions([row], cardId, batchId, data.settings).map(t => ({
+            ...t,
+            // 银行官方电子账单导入的普通消费默认为已自动通过，不制造海量虚假“待核实/异常”告警
+            reviewStatus: 'auto_pass' as const,
+          }));
           allNewTransactions.push(...txs);
         }
       }

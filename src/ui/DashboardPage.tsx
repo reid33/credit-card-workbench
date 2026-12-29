@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Bar, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { ArrowRight, ArrowUpRight, Car, CreditCard, ShieldAlert, Sparkles, TrendingUp, Users } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Car, CreditCard, RefreshCw, ShieldAlert, Sparkles, TrendingUp, Users } from 'lucide-react';
 import {
   BENEFICIARY_LABELS,
   analyzeAssets,
@@ -19,6 +19,8 @@ import {
   wealthAttribution,
 } from '../domain';
 import { Badge, CardSurface } from './components';
+import { AnnualFeeBanner } from './CardDetailPanel';
+import { probeLocalDisk } from '../storage';
 import { useLedger } from './context';
 import { usePrivacy } from './privacy';
 import { TaskCenter } from './TaskCenter';
@@ -51,9 +53,50 @@ function Sparkline({ values, hidden }: { values: number[]; hidden: boolean }) {
 }
 
 export function DashboardPage() {
-  const { data, repository, tasks: contextTasks } = useLedger();
+  const { data, repository, tasks: contextTasks, notify, onRestored } = useLedger();
   const { hidden, formatCents, text, moneyTick } = usePrivacy();
   const [basis, setBasis] = useState<'net' | 'gross'>('net');
+  const [syncStatus, setSyncStatus] = useState<{
+    enabled: boolean;
+    intervalHours: number;
+    inboxDir: string;
+    lastMailSyncAt: string | null;
+    lastMailAdded: number;
+    staleCards: Array<{ bankName: string; cardName: string; last4: string; latestDate: string }>;
+  } | null>(null);
+  const [syncingNow, setSyncingNow] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void probeLocalDisk().then(async h => {
+      if (!h?.mailSync || !alive) return;
+      try {
+        const res = await fetch('/api/sync/status', { cache: 'no-store' });
+        if (res.ok && alive) setSyncStatus(await res.json());
+      } catch { /* ignore */ }
+    });
+    return () => { alive = false; };
+  }, [data.transactions.length]);
+
+  async function triggerSyncNow() {
+    setSyncingNow(true);
+    try {
+      const res = await fetch('/api/sync/run', { method: 'POST' });
+      const json = (await res.json()) as { ok?: boolean; mail?: { added?: number }; inbox?: { added?: number }; status?: typeof syncStatus; error?: string };
+      if (!res.ok || !json.ok) throw new Error(json.error || '同步失败');
+      if (json.status) setSyncStatus(json.status);
+      const added = (json.mail?.added ?? 0) + (json.inbox?.added ?? 0);
+      if (added > 0 && onRestored) {
+        const fresh = await repository.load();
+        onRestored(fresh);
+      }
+      notify(added > 0 ? `自动同步完成：新增 ${added} 笔真实账单流水` : '自动同步完成：当前已是最新账单');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '同步失败', 'error');
+    } finally {
+      setSyncingNow(false);
+    }
+  }
   const today = repository.today;
   const currentMonth = today.slice(0, 7);
   const currentYear = Number(today.slice(0, 4));
@@ -293,8 +336,8 @@ export function DashboardPage() {
         </CardSurface>
       </div>
 
-      {/* Row 1.5: Prominent Credit Card Repayment Priority Board */}
-      <CardSurface className="border-amber-200/80 bg-gradient-to-r from-white via-white to-amber-50/35">
+      {/* Row 1.5: Prominent Credit Card Repayment Priority Board (Color-Coded by Urgency) */}
+      <CardSurface className="border-slate-200/90 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#101D2E] text-[#B89A62]">
@@ -308,10 +351,15 @@ export function DashboardPage() {
                 ) : repaymentBoard.totalRemainingCents > 0 ? (
                   <Badge tone="amber">有待还账单</Badge>
                 ) : (
-                  <Badge tone="green">当前无逾期/待还账单</Badge>
+                  <Badge tone="green">当前无逾期账单</Badge>
                 )}
               </div>
-              <p className="text-xs text-[#596779]">按到期日倒计时与金额置顶排序，杜绝忘记还款产生的利息与违约金</p>
+              <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-[#596779]">
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-rose-500" />≤3天/逾期 紧急</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" />4–7天 较紧</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-sky-500" />8–15天 关注</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />&gt;15天 充裕</span>
+              </div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-4">
@@ -339,11 +387,23 @@ export function DashboardPage() {
         ) : (
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {repaymentBoard.items.slice(0, 12).map(({ card, remainingCents, monthSpendCents, hasStatement, nearestDueDate, daysLeft }) => {
-              const badgeTone = daysLeft === null ? 'slate'
-                : daysLeft <= 0 && remainingCents > 0 ? 'red'
-                : daysLeft <= 5 && remainingCents > 0 ? 'red'
-                : daysLeft <= 10 ? 'amber'
-                : 'blue';
+              const urgency = daysLeft === null ? 'unset'
+                : daysLeft <= 3 ? 'critical'
+                : daysLeft <= 7 ? 'soon'
+                : daysLeft <= 15 ? 'watch'
+                : 'safe';
+              const cardStyles = {
+                critical: 'border-rose-400 bg-rose-50/90 hover:border-rose-500',
+                soon: 'border-amber-400 bg-amber-50/85 hover:border-amber-500',
+                watch: 'border-sky-300 bg-sky-50/75 hover:border-sky-400',
+                safe: 'border-emerald-200 bg-emerald-50/45 hover:border-emerald-300',
+                unset: 'border-dashed border-slate-300 bg-slate-50/70 hover:border-slate-400',
+              }[urgency];
+              const badgeTone = urgency === 'critical' ? 'red'
+                : urgency === 'soon' ? 'amber'
+                : urgency === 'watch' ? 'blue'
+                : urgency === 'safe' ? 'green'
+                : 'slate';
               const dueText = daysLeft === null ? '待设还款日'
                 : daysLeft < 0 && remainingCents > 0 ? `已逾期 ${-daysLeft} 天`
                 : daysLeft === 0 ? '今日到期'
@@ -352,19 +412,19 @@ export function DashboardPage() {
                 <Link
                   key={card.id}
                   to={hasStatement ? '/cards?tab=statements' : '/cards'}
-                  className="group relative flex flex-col justify-between rounded-xl border border-[#E5E9EF] bg-white p-3.5 transition hover:border-[#2157A5]/50 hover:shadow-sm"
+                  className={`group relative flex flex-col justify-between rounded-xl border p-3.5 transition hover:shadow-sm ${cardStyles}`}
                 >
-                  <span className="absolute inset-y-3 left-0 w-1 rounded-r-full" style={{ backgroundColor: card.themeColor }} />
-                  <div className="flex items-start justify-between gap-2 pl-2">
+                  <span className="absolute inset-y-3 left-0 w-1.5 rounded-r-full" style={{ backgroundColor: card.themeColor }} />
+                  <div className="flex items-start justify-between gap-2 pl-2.5">
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-bold text-[#152334] group-hover:text-[#2157A5]">{card.bankName}</p>
+                      <p className="truncate text-xs font-extrabold text-[#152334] group-hover:text-[#2157A5]">{card.bankName}</p>
                       <p className="truncate text-[11px] text-[#596779]">{card.cardName} · {card.last4}</p>
                     </div>
                     <Badge tone={badgeTone}>{dueText}</Badge>
                   </div>
-                  <div className="mt-3 flex items-baseline justify-between border-t border-slate-100 pt-2 pl-2">
+                  <div className="mt-3 flex items-baseline justify-between border-t border-black/5 pt-2 pl-2.5">
                     <span className="text-[11px] text-[#596779]">{hasStatement ? '本期剩余待还' : '本月刷卡参考'}</span>
-                    <strong className={`text-sm font-extrabold tabular-nums ${hasStatement && remainingCents > 0 ? 'text-[#BF3E45]' : 'text-[#152334]'}`}>
+                    <strong className={`text-sm font-black tabular-nums ${urgency === 'critical' ? 'text-rose-700' : urgency === 'soon' ? 'text-amber-800' : 'text-[#152334]'}`}>
                       {formatCents(hasStatement ? remainingCents : monthSpendCents)}
                     </strong>
                   </div>
@@ -374,6 +434,38 @@ export function DashboardPage() {
           </div>
         )}
       </CardSurface>
+
+      {/* Prominent Annual Fee Reminder Strip */}
+      <AnnualFeeBanner compact />
+
+      {/* Autonomous Local Sync & Missing-Bill Reminder Bar */}
+      {syncStatus && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/50 px-4 py-3 text-xs">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2 font-bold text-indigo-950">
+              <Badge tone="blue">后台自动抓账单 · 每 {syncStatus.intervalHours} 小时</Badge>
+              <span>{syncStatus.lastMailSyncAt ? `上次同步：${syncStatus.lastMailSyncAt}（+${syncStatus.lastMailAdded} 笔）` : '已就绪，将在后台静默抓取新账单'}</span>
+              <span className="text-indigo-700/80">· 收件目录：<code>{syncStatus.inboxDir}</code>（丢入 PDF/EML 自动入账）</span>
+            </div>
+            {syncStatus.staleCards.length > 0 && (
+              <p className="font-semibold text-amber-800">
+                本月待补录账单提醒：{syncStatus.staleCards.map(c => `${c.bankName} ${c.cardName} (${c.last4} · ${c.latestDate})`).join('、')}
+                {' — '}
+                <Link to="/import" className="underline">前往导入或直接丢进 inbox 文件夹 →</Link>
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={syncingNow}
+            onClick={() => void triggerSyncNow()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-indigo-900 shadow-sm ring-1 ring-indigo-200 transition hover:bg-indigo-100/60 disabled:opacity-50"
+          >
+            <RefreshCw size={13} className={syncingNow ? 'animate-spin' : ''} />
+            {syncingNow ? '正在抓取…' : '立即同步新账单'}
+          </button>
+        </div>
+      )}
 
       {/* Row 2: 4-Column Cash Flow Strip */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

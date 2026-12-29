@@ -1,5 +1,26 @@
 # 财务全景 · SpendLens 交接记录
 
+## 第四阶段：银行分账户、业务单据、口语记账与独立稽核
+
+### 已完成
+
+- `/#/accounts`、`/#/assets`、`/#/audit` 共用「账户与资产」导航。口语记账入口在总览和账户页。`/#/import` 提供四平台采集指南和标准消费 CSV。解析、预览、分录与备份均在本地完成。
+- v2 账本持久化单据和借贷行。v1 按原单迁移，银行账户、收入、划转缺省为空。消费沿用 `cardId` 作为支付工具键，银行与信用卡 ID 不可重叠。还款和银行扣款共享一个来源；补关联旧还款沿用同一 paymentId。新还款应晚于账单余额快照且不得超过待还。
+- 虚构演示样本含三个银行账户、两年工资与分红、长辈赠与、转存及两笔还款。按 2026-12-28 的独立快照，晨光备用卡账面 ¥4,800.00，快照 ¥4,799.50；其余两户对平。旧演示库请先备份再重置演示数据以载入新样本。
+
+### 改动文件
+
+- `src/domain/`：`types.ts`、`index.ts`、`accounts.ts`、`journal.ts`、`assets.ts`、`workLedger.ts`、`nlpParser.ts`、`auditEngine.ts`；测试 `accounts.test.ts`、`nlpParser.test.ts`、`auditEngine.test.ts`、`assets.test.ts`（两处单项资产场景改用无银行的测试输入，原断言保留）。
+- `src/storage/`：`demoData.ts`、`indexedDbRepository.ts`、`repository.ts`。
+- `src/ui/`：`AccountsPage.tsx`、`AccountsPage.test.tsx`、`AuditPage.tsx`、`QuickBooking.tsx`、`CollectionGuide.tsx`、`App.tsx`、`components.tsx`、`pages.tsx`、`AssetsPage.tsx`、`AnalyticsPage.tsx`、`CategoryTools.tsx`、`EntitiesPage.tsx`、`LargeExpenses.tsx`、`SpendingInsights.tsx`、`WorkLedger.tsx`、`analyticsCharts.tsx`、`analytics.css`。根目录 `README.md`、`HANDOFF.md`。
+
+### 验证与下一步
+
+- 按顺序通过 `npm test`（16 个文件，原有 72 项 + 领域新增 19 项 + jsdom / CSV 新增 2 项，共 93 项通过，0 失败）、`npx tsc --noEmit`（0 错误）、`npm run build`（`tsc -b` 和 Vite 构建成功，2042 个模块）。`npx tsc --noEmit -p tsconfig.app.json`、`git diff --check` 也通过。存储验证使用内存后端，未启动浏览器。
+- 宿主机复验 1280px 顶栏与窄屏、图表和弹窗；在真实 IndexedDB 刷新后检查整批撤销、个人库隔离、旧备份迁移与新备份恢复。可在稽核页点击晨光差额，独立录入正确快照后重新全面稽核。
+
+---
+
 ## 第四轮：主体账本与单位往来专项
 
 ### 已完成

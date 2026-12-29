@@ -1,12 +1,13 @@
 import { withCurrentSnapshot, type AssetItem } from '../domain/assets';
 import { periodMonths } from '../domain/calculations';
-import { EMPTY_LEDGER, type CarCategory, type Category, type LedgerData, type ResolvedProfile, type Transaction } from '../domain/types';
+import { withJournal } from '../domain/journal';
+import { EMPTY_LEDGER, type AccountTransfer, type CarCategory, type Category, type IncomeRecord, type LedgerData, type ResolvedProfile, type Transaction } from '../domain/types';
 
 export const DEMO_MONTH = '2026-12';
 const demoTimestamp = '2026-12-29T09:00:00.000Z';
 
 const positions: Omit<AssetItem, 'id' | 'updatedAt'>[] = [
-  { name: '家庭应急活期', category: 'cash', platform: '晨光银行', costCents: 480000, marketValueCents: 480000, currency: 'CNY', riskLevel: 'low', liquidity: 'high', note: '家庭日常周转' },
+  { name: '家庭应急活期', category: 'cash', platform: '晨光银行', costCents: 480000, marketValueCents: 480000, currency: 'CNY', riskLevel: 'low', liquidity: 'high', note: '家庭日常周转', linkedBankAccountId: 'bank-dawn' },
   { name: '三年期定期存款', category: 'cash', platform: '星海银行', costCents: 3000000, marketValueCents: 3112000, currency: 'CNY', riskLevel: 'low', liquidity: 'low' },
   { name: '星辰宽基 ETF（模拟）', category: 'securities', platform: '星海证券', costCents: 4800000, marketValueCents: 5426800, currency: 'CNY', riskLevel: 'high', liquidity: 'high' },
   { name: '全球科技指数 ETF（模拟）', category: 'securities', platform: '星海证券', costCents: 490000, marketValueCents: 566250, currency: 'USD', riskLevel: 'high', liquidity: 'high' },
@@ -146,8 +147,38 @@ function specialExpenses(): Transaction[] {
   return rows;
 }
 
+// Fictional pay slips, quarterly distributions and standing orders. Statement
+// balances below are independent fixtures, never copied from the book balance.
+const incomeRecords: IncomeRecord[] = [];
+const accountTransfers: AccountTransfer[] = [];
+for (const [index, month] of periodMonths(DEMO_MONTH, 24).entries()) {
+  incomeRecords.push({ id: `salary-${month}`, date: `${month}-08`, accountId: 'bank-sea', incomeType: 'salary',
+    source: '星际科技月薪', amountCents: index < 12 ? 1250000 : 1380000, note: '模拟税后工资' });
+  if (index % 3 === 2) incomeRecords.push({ id: `dividend-${month}`, date: `${month}-18`, accountId: 'bank-sail',
+    incomeType: 'investment', source: '宽基指数分红', amountCents: 32800, note: '模拟现金分红' });
+  if (index === 0 || index === 13) incomeRecords.push({ id: `gift-${month}`, date: `${month}-16`, accountId: 'bank-dawn',
+    incomeType: 'family_gift', source: '长辈新春赠与', amountCents: 200000, note: '虚构节日红包' });
+  accountTransfers.push({ id: `saving-${month}`, date: `${month}-10`, fromAccountId: 'bank-sea', toAccountId: 'bank-sail',
+    amountCents: 450000, kind: 'bank_transfer', note: '每月定额转存' });
+}
+accountTransfers.push(
+  { id: 'transfer-pay-01', date: '2026-12-05', fromAccountId: 'bank-sea', toAccountId: 'card-sea', amountCents: 127800,
+    kind: 'card_repayment', linkedStatementId: 'st-01', linkedPaymentId: 'pay-01', note: '星海还款' },
+  { id: 'transfer-pay-02', date: '2026-12-08', fromAccountId: 'bank-dawn', toAccountId: 'card-morning', amountCents: 120000,
+    kind: 'card_repayment', linkedStatementId: 'st-03', linkedPaymentId: 'pay-02', note: '晨光还款' },
+);
+
 const demoLedger: LedgerData = {
-  schemaVersion: 1,
+  schemaVersion: 2,
+  bankAccounts: [
+    { id: 'bank-sea', bankName: '星海银行', alias: '星海工资卡', last4: '6001', accountType: 'checking', openingDate: '2025-01-01',
+      openingBalanceCents: 320000, reconciledAsOf: '2026-12-28', reconciledBalanceCents: 20952200, themeColor: '#3655d8' },
+    { id: 'bank-sail', bankName: '云帆银行', alias: '云帆储蓄卡', last4: '6002', accountType: 'savings', openingDate: '2025-01-01',
+      openingBalanceCents: 1000000, reconciledAsOf: '2026-12-28', reconciledBalanceCents: 12062400, themeColor: '#047965' },
+    { id: 'bank-dawn', bankName: '晨光银行', alias: '晨光备用卡', last4: '6003', accountType: 'checking', openingDate: '2025-01-01',
+      openingBalanceCents: 200000, reconciledAsOf: '2026-12-28', reconciledBalanceCents: 479950, themeColor: '#a64c34' },
+  ],
+  incomeRecords, accountTransfers,
   subjects: [],
   workEntries: [
     { id: 'work-fund', type: 'deposit', title: '单位周转备用金', amountCents: 100000, date: '2026-11-01', status: 'received' },
@@ -201,7 +232,7 @@ const demoLedger: LedgerData = {
   updatedAt: demoTimestamp,
 };
 
-export const DEMO_DATA = withCurrentSnapshot(demoLedger, DEMO_MONTH);
+export const DEMO_DATA = withCurrentSnapshot(withJournal(demoLedger), DEMO_MONTH);
 
 export function emptyLedger(): LedgerData {
   return { ...structuredClone(EMPTY_LEDGER), updatedAt: new Date().toISOString() };

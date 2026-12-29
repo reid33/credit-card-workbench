@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { BriefcaseBusiness, Plus, Undo2 } from 'lucide-react';
 import {
-  addWorkEntry, formatCents, parseMoneyToCents, setWorkAdvance, setWorkStatus, summarizeWorkLedger, WORK_STATUSES,
+  addWorkEntry, formatCents, parseMoneyToCents, setWorkAdvance, setWorkStatus, spendingAccounts, summarizeWorkLedger, WORK_STATUSES,
   WORK_TYPES, type Transaction, type WorkLedgerEntry, type WorkStatus,
 } from '../domain';
 import { Badge, Button, CardSurface, cn, Field, inputClass } from './components';
@@ -21,7 +21,7 @@ export function WorkTransfer({ row }: { row: Pick<Transaction, 'id' | 'isWorkAdv
     finally { setSaving(false); }
   }
   return <button type="button" disabled={saving} onClick={() => void transfer()}
-    title={settled ? '撤回将同时撤销该笔关联报销入账' : '划入或撤回均保留原流水的核实状态'}
+    title={settled ? '撤回将解除关联报销；银行回款保留为独立入账' : '划入或撤回均保留原流水的核实状态'}
     className={cn('inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold disabled:opacity-50',
       row.isWorkAdvance ? 'bg-amber-100 text-amber-900 hover:bg-amber-200' : 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200')}>
     {row.isWorkAdvance ? <><Undo2 size={13} />单位垫付 · 撤回</> : <><BriefcaseBusiness size={13} />划入单位</>}
@@ -96,13 +96,13 @@ function Advances({ report }: { report: WorkReport }) {
   }
   return <CardSurface className="insight-panel">
     <h2>垫付明细 · {report.expenses.length} 笔</h2>
-    <p className="insight-caption">信用卡按原消费金额记录。切至已报销将自动入账一次；回退状态或撤回划转时同步撤销关联入账。</p>
+    <p className="insight-caption">按原消费金额记录。切至已报销仅在专项入账；如需同时增加银行余额，请在<Link className="font-bold text-brand" to="/accounts">银行账户 → 录收入</Link>关联垫付。撤回核销后银行回款保留为独立入账。</p>
     {!report.expenses.length && <p className="mt-4 text-sm text-slate-500">可从 <Link className="font-bold text-brand" to="/ledger">消费流水</Link> 划入单位，或在上方添加手工单位支出。</p>}
     <div className="mt-3 divide-y divide-slate-100">{report.expenses.map(row => {
-      const card = data.cards.find(item => item.id === row.cardId);
+      const card = spendingAccounts(data).find(item => item.id === row.cardId);
       return <div key={row.key} className="grid items-center gap-3 py-3 text-sm md:grid-cols-[minmax(0,1fr)_auto_auto_148px]">
         <div className="min-w-0"><div className="flex flex-wrap items-center gap-2">
-          <Badge tone={row.cardId ? 'blue' : 'purple'}>{row.cardId ? '信用卡划入' : '手工支出'}</Badge>
+          <Badge tone={row.cardId ? 'blue' : 'purple'}>{row.cardId ? '流水划入' : '手工支出'}</Badge>
           {row.cardId ? <Link to={`/ledger?transaction=${encodeURIComponent(row.id)}`} className="break-all font-bold text-brand">{row.title} ↗</Link> : <b className="break-all">{row.title}</b>}
         </div><p className="insight-caption break-words">{row.date}{card && ` · ${card.cardName} ${card.last4}`}{row.note && ` · ${row.note}`}</p></div>
         <strong>{formatCents(row.amountCents)}</strong>
@@ -129,7 +129,7 @@ export function WorkLedger() {
       <div><dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         {([['单位专项收入', incomeCents], ['垫付支出总额', expenseCents], ['已报销入账', reimbursedCents], ['待报销（含已提交）', pendingCents]] as const).map(([title, cents]) =>
           <div key={title}><dt className="text-xs text-teal-100">{title}</dt><dd className="mt-2 break-all text-lg font-bold">{formatCents(cents)}</dd></div>)}
-      </dl><p className="mt-4 text-xs leading-5 text-teal-100">结余 = 备用金 {formatCents(depositCents)} + 报销入账 − 垫付支出。单位往来独立于家庭消费和持仓，信用卡账单仍按实际待还计算。</p></div>
+      </dl><p className="mt-4 text-xs leading-5 text-teal-100">结余 = 备用金 {formatCents(depositCents)} + 报销入账 − 垫付支出 − 期初应收 {formatCents(report.openingCents)}。信用卡账单按实际待还计算。</p></div>
     </section>
     <EntryForm report={report} />
     <Advances report={report} />

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { spendingAccounts } from '../domain';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, Check, ChevronDown, ScanLine } from 'lucide-react';
 import { BENEFICIARY_LABELS, CATEGORIES, formatCents, isConfirmedExpense, NATURE_LABELS, SPENDING_TIERS, type SpendingAnalysis } from '../domain';
@@ -51,13 +52,13 @@ function LargeList({ large }: { large: Large }) {
             <Badge tone={row.spendingNature === 'occasional' ? 'amber' : row.spendingNature === 'recurring' ? 'purple' : 'green'}>{NATURE_LABELS[row.spendingNature]}</Badge>
             <Badge tone="blue">{BENEFICIARY_LABELS[row.beneficiary]}</Badge>
           </div>
-          <span className="break-words text-xs text-slate-600">{cardLabel(data.cards.find(card => card.id === row.cardId))}</span>
+          <span className="break-words text-xs text-slate-600">{cardLabel(spendingAccounts(data).find(card => card.id === row.cardId))}</span>
         </div>
         <div><StatusBadge status={row.reviewStatus} /><p className="mt-1 text-xs font-bold text-brand">{row.significant ? '显著大额' : '关注消费'}</p></div>
         <strong className="text-right text-base">{formatCents(row.amountCents)}
           <span className="block text-xs font-semibold text-slate-500">{row.share === null ? '未计入本期' : `占本期 ${percent(row.share)}`}</span>
         </strong>
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex flex-nowrap items-center justify-end gap-1.5 whitespace-nowrap">
           <WorkTransfer row={row} />
           {row.reviewStatus === 'pending' && <Button disabled={saving} variant="soft" onClick={() => void confirm(row.id)}><Check size={14} />确认</Button>}
           <Link to={`/ledger?transaction=${encodeURIComponent(row.id)}`} className="inline-flex items-center gap-1 text-xs font-bold text-brand hover:underline" aria-label={`查看 ${row.merchant} 流水`}>流水<ArrowUpRight size={14} /></Link>
@@ -103,7 +104,7 @@ export function LargeExpenses({ large, months, cardId, threshold, onThreshold }:
     </details>}
     {large.count > 0 ? <div className="large-charts mt-6 border-t border-slate-100 pt-5">
       <div><h3>按类别分布</h3><Contributions rows={large.categories} /></div>
-      <div><h3>按卡片分布</h3><Contributions rows={large.cards} cards={data.cards} /></div>
+      <div><h3>按卡片分布</h3><Contributions rows={large.cards} cards={spendingAccounts(data)} /></div>
       <div><h3>按{daily ? '日期' : '月份'}分布 <span className="text-xs font-normal text-slate-500">· 分类别堆叠</span></h3>
         <ul aria-label="大额消费分类图例" className="my-3 flex flex-wrap gap-x-3 gap-y-1.5 text-xs font-medium text-slate-600">
           {CATEGORIES.filter(name => large.categories.some(row => row.key === name)).map(name =>

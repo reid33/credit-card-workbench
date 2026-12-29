@@ -8,6 +8,8 @@ import { CashbackCalculator } from './CashbackCalculator';
 import { LedgerContext } from './context';
 import { AnalyticsPage } from './AnalyticsPage';
 import { AssetsPage } from './AssetsPage';
+import { AccountsPage } from './AccountsPage';
+import { AuditPage } from './AuditPage';
 import { EntitiesPage } from './EntitiesPage';
 import { CardsPage, DashboardPage, ImportPage, LedgerPage, StatementsPage } from './pages';
 
@@ -20,6 +22,19 @@ function ScrollToTop() {
 }
 
 const cardTabs = { cards: '卡片与年费', statements: '账单与还款', cashback: '返现计算器' };
+
+const financeTabs = { '/accounts': '银行分账户与收支', '/assets': '资产与净资产', '/audit': '账目稽核员' };
+
+function FinanceCenter() {
+  const { pathname } = useLocation();
+  return <div className="space-y-5">
+    <nav aria-label="账户与资产" className="flex w-fit max-w-full overflow-x-auto rounded-xl bg-slate-200/70 p-1">
+      {Object.entries(financeTabs).map(([path, label]) => <Link key={path} to={path} aria-current={path === pathname ? 'page' : undefined}
+        className={cn('whitespace-nowrap rounded-lg px-2 py-2 text-xs font-bold transition sm:px-4 sm:text-sm', path === pathname ? 'bg-white text-brand shadow-sm' : 'text-slate-600 hover:text-brand')}>{label}</Link>)}
+    </nav>
+    {pathname === '/assets' ? <AssetsPage /> : pathname === '/audit' ? <AuditPage /> : <AccountsPage />}
+  </div>;
+}
 
 function CardCenter() {
   const [params] = useSearchParams();
@@ -71,7 +86,7 @@ function Workspace({ mode, onModeChange }: { mode: StorageMode; onModeChange: (m
       {!syncing && <Routes>
         <Route path="/" element={<DashboardPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
-        <Route path="/assets" element={<AssetsPage />} />
+        {Object.keys(financeTabs).map(path => <Route key={path} path={path} element={<FinanceCenter />} />)}
         <Route path="/entities" element={<EntitiesPage />} />
         <Route path="/cards" element={<CardCenter />} />
         <Route path="/statements" element={<Navigate replace to="/cards?tab=statements" />} />

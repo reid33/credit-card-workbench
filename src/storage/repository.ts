@@ -11,6 +11,9 @@ export interface BackupDiff {
   assetsAdded: number;
   assetsRemoved: number;
   snapshotCount: number;
+  bankCount: number;
+  incomeCount: number;
+  transferCount: number;
 }
 
 export interface LedgerRepository {

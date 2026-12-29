@@ -33,7 +33,17 @@ function workExpenses(data: LedgerData) {
 
 export function summarizeWorkLedger(data: LedgerData) {
   const expenses = workExpenses(data);
-  const receipts = (data.workEntries ?? []).filter(item => item.type !== 'expense').sort((a, b) => b.date.localeCompare(a.date));
+  const receipts = (data.workEntries ?? []).filter(item => item.type !== 'expense');
+  const linked = new Set(receipts.map(row => row.linkedIncomeId));
+  for (const row of data.incomeRecords ?? []) {
+    if (row.incomeType === 'reimbursement' && !linked.has(row.id)) receipts.push({ id: `income:${row.id}`,
+      date: row.date, type: 'reimbursement_in', title: row.source, amountCents: row.amountCents, status: 'received', note: row.note });
+  }
+  for (const row of data.accountTransfers ?? []) {
+    if (row.kind === 'work_deposit') receipts.push({ id: `transfer:${row.id}`, date: row.date, type: 'deposit',
+      title: '单位备用金划入', amountCents: row.amountCents, status: 'received', note: row.note });
+  }
+  receipts.sort((a, b) => b.date.localeCompare(a.date));
   const sum = (rows: { amountCents: number }[]) => sumCents(rows.map(row => row.amountCents));
   const depositCents = sum(receipts.filter(item => item.type === 'deposit'));
   const expenseCents = sum(expenses);
@@ -44,7 +54,11 @@ export function summarizeWorkLedger(data: LedgerData) {
   const incomeCents = depositCents + reimbursedCents;
   if (expenses.some(row => !Number.isSafeInteger(row.amountCents) || row.amountCents <= 0)
     || ![expenseCents, incomeCents].every(Number.isSafeInteger)) throw new Error('单位往来金额无效或超出安全范围');
-  return { expenses, receipts, depositCents, expenseCents, reimbursedCents, pendingCents, incomeCents, balanceCents: incomeCents - expenseCents };
+  // Positive opening balance is an amount owed to us; the UI shows available funds (opposite sign).
+  const openingCents = data.workOpeningCents ?? 0;
+  const balanceCents = incomeCents - expenseCents - openingCents;
+  if (!Number.isSafeInteger(balanceCents)) throw new Error('单位期末余额超出安全范围');
+  return { expenses, receipts, openingCents, depositCents, expenseCents, reimbursedCents, pendingCents, incomeCents, balanceCents };
 }
 
 export function validateWorkEntry(item: WorkLedgerEntry) {

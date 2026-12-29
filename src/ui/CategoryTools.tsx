@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { BookOpen, Check, ChevronRight, Plus, Tags, Trash2 } from 'lucide-react';
 import {
   appendTransactions, BENEFICIARY_LABELS, canBackfill, CATEGORIES, categoryRules, classifyExpense, confirmCategory, deleteCategoryRule,
-  CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingProfile,
+  CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingAccounts, spendingProfile,
   formatCents, matchCategoryRule, needsCategory, parseMoneyToCents, reviewStatusForImport, saveCategoryRule,
   type Category, type CategoryRule, type LedgerData, type SpendingProfile, type Transaction,
 } from '../domain';
@@ -86,7 +86,7 @@ function IdentifyExpense({ row, onSaved }: { row: Transaction; onSaved: () => vo
   return <div className="min-w-0 space-y-4">
     <div className="rounded-xl bg-indigo-50 p-4">
       <div className="flex flex-wrap justify-between gap-2 font-extrabold"><span className="break-all">{row.merchant}</span><span className="text-brand">{formatCents(row.amountCents)}</span></div>
-      <p className="mt-2 text-xs text-slate-600">{row.transactionDate} · {data.cards.find(card => card.id === row.cardId)?.cardName} · 分类不改变核实状态</p>
+      <p className="mt-2 text-xs text-slate-600">{row.transactionDate} · {spendingAccounts(data).find(card => card.id === row.cardId)?.cardName} · 分类不改变核实状态</p>
     </div>
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="指认消费分类">
       {CATEGORIES.map(name => <button key={name} aria-pressed={category === name} onClick={() => setCategory(name)}
@@ -178,7 +178,7 @@ function RuleLibrary({ onClose }: { onClose: () => void }) {
 function ManualExpense({ onClose }: { onClose: () => void }) {
   const { data } = useLedger();
   const { save, busy } = useSave();
-  const cards = data.cards.filter(card => card.status === 'active');
+  const cards = spendingAccounts(data).filter(card => card.status === 'active');
   const [cardId, setCard] = useState(cards[0]?.id ?? '');
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [period, setPeriod] = useState('');
@@ -206,12 +206,12 @@ function ManualExpense({ onClose }: { onClose: () => void }) {
       <Field label="金额（元）"><input className={inputClass} value={amount} type="number" step="0.01" min="0.01" onChange={e => setAmount(e.target.value)} /></Field>
       <Field label="交易日期"><input type="date" className={inputClass} value={date} onChange={e => setDate(e.target.value)} /></Field>
       <Field label="账单周期"><input type="month" className={inputClass} value={statementPeriod} onChange={e => setPeriod(e.target.value)} /></Field>
-      <Field label="消费卡片"><select className={inputClass} value={cardId} onChange={e => setCard(e.target.value)}>{cards.map(card => <option key={card.id} value={card.id}>{card.cardName} · {card.last4}</option>)}</select></Field>
+      <Field label="消费账户"><select className={inputClass} value={cardId} onChange={e => setCard(e.target.value)}>{cards.map(card => <option key={card.id} value={card.id}>{card.cardName} · {card.last4}</option>)}</select></Field>
       <Field label="消费分类"><select className={inputClass} value={category} onChange={e => setCategory(e.target.value as Category | '')}><option value="">自动识别 · {decision.category}</option>{CATEGORIES.map(name => <option key={name}>{name}</option>)}</select></Field>
     </div>
     <div className="mt-4"><ProfileFields optional value={profile} onChange={setProfile} /></div>
     <div className="my-4 flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600">
-      {!cards.length && '请先在信用卡中心新增卡片。'}
+      {!cards.length && '请先新增银行账户或信用卡。'}
       {merchant.trim() && <Badge tone="blue">{category ? '手工指定' : decision.categoryConfidence === 'learned' ? '已按学习规则归类' : decision.categoryConfidence === 'uncertain' ? '模糊消费待归类' : '自动识别'} · {category || decision.category}</Badge>}
       {spendingNature && <Badge>{NATURE_LABELS[spendingNature]}</Badge>}
       {beneficiary && <Badge tone="green">{BENEFICIARY_LABELS[beneficiary]}</Badge>}

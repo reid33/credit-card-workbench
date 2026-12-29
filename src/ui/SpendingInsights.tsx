@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { ArrowUpRight, HeartPulse, Users, X } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
-  BENEFICIARY_LABELS, CATEGORIES, NATURE_LABELS, diagnoseSpending, formatCents, type Beneficiary, type SpendingAnalysis,
+  BENEFICIARY_LABELS, CATEGORIES, NATURE_LABELS, diagnoseSpending, formatCents, spendingAccounts, type Beneficiary, type SpendingAnalysis,
 } from '../domain';
 import { cardLabel, Change, DistributionDonut, Meter, moneyTick, percent, tick } from './analyticsCharts';
 import { Badge, CardSurface, cn, TableWrap } from './components';
@@ -120,7 +120,7 @@ export function FamilyPanel({ members, selected, onSelect }: {
       {!active.count && <p className="insight-caption">本期暂无该成员的消费</p>}
       <div className="max-h-72 divide-y divide-indigo-100 overflow-auto" key={active.key}>
         {active.transactions.map(row => <Link key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm hover:text-brand" to={`/ledger?transaction=${encodeURIComponent(row.id)}`}>
-          <div className="min-w-0"><b className="break-all">{row.merchant}</b><p className="insight-caption">{row.transactionDate} · {row.category} · {NATURE_LABELS[row.spendingNature]} · {cardLabel(data.cards.find(card => card.id === row.cardId))}</p></div>
+          <div className="min-w-0"><b className="break-all">{row.merchant}</b><p className="insight-caption">{row.transactionDate} · {row.category} · {NATURE_LABELS[row.spendingNature]} · {cardLabel(spendingAccounts(data).find(card => card.id === row.cardId))}</p></div>
           <b className="flex items-center gap-1">{formatCents(row.amountCents)}<ArrowUpRight size={15} /></b>
         </Link>)}
       </div>

@@ -4,7 +4,7 @@ import {
   ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, CreditCard, Layers3, ReceiptText, TrendingUp, Wallet, X,
 } from 'lucide-react';
 import {
-  analyzeSpending, BENEFICIARY_LABELS, CATEGORIES, formatCents, SPENDING_TIERS, type Beneficiary, type Category, type SpendingAnalysis, type SpendingView,
+  analyzeSpending, BENEFICIARY_LABELS, CATEGORIES, formatCents, spendingAccounts, SPENDING_TIERS, type Beneficiary, type Category, type SpendingAnalysis, type SpendingView,
 } from '../domain';
 import { cardLabel, DistributionDonut, Change, colors, Contributions, Meter, percent, SpendingChart } from './analyticsCharts';
 import { LargeExpenses } from './LargeExpenses';
@@ -194,7 +194,8 @@ export function AnalyticsPage() {
   const queryMonth = params.get('month') ?? '';
   const month = /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(queryMonth) ? queryMonth : initialMonth;
   const view = (Object.keys(views) as SpendingView[]).find(key => key === params.get('view')) ?? 'month';
-  const cardId = data.cards.find(card => card.id === params.get('card'))?.id;
+  const instruments = spendingAccounts(data);
+  const cardId = instruments.find(card => card.id === params.get('card'))?.id;
   const category = CATEGORIES.find(name => name === params.get('category'));
   const member = (Object.keys(BENEFICIARY_LABELS) as Beneficiary[]).find(key => key === params.get('member'));
   const net = params.get('basis') === 'net';
@@ -225,7 +226,7 @@ export function AnalyticsPage() {
       <label className="insight-card-filter"><CreditCard size={16} />
         <select aria-label="按卡片筛选" value={cardId ?? ''} onChange={event => update({ card: event.target.value })}>
           <option value="">全部卡片</option>
-          {data.cards.map(card => <option key={card.id} value={card.id}>{cardLabel(card)}</option>)}
+          {instruments.map(card => <option key={card.id} value={card.id}>{cardLabel(card)}</option>)}
         </select>
       </label>
     </div>
@@ -240,7 +241,7 @@ export function AnalyticsPage() {
           {cardId && <button className="text-xs font-bold text-brand" onClick={() => update({ card: '' })}>全部卡片</button>}
         </div>
         <p className="insight-caption">{cardId ? '已筛选单张卡片' : '按消费贡献排序，点击卡片筛选全页'}</p>
-        <Contributions rows={report.cards} cards={data.cards} onCard={id => update({ card: id === cardId ? '' : id })} />
+        <Contributions rows={report.cards} cards={instruments} onCard={id => update({ card: id === cardId ? '' : id })} />
       </CardSurface>
     </div>
     <NaturePanel report={report} />

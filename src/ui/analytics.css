@@ -147,7 +147,7 @@ button.category-row:hover, .category-row[aria-expanded='true'] { background: #ee
 .large-charts > div { min-width: 0; }
 .large-charts .contributions { max-height: 240px; }
 .large-list { display: grid; gap: 6px; }
-.large-list li { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.25fr) 90px auto 145px; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: #f8fafd; font-size: 14px; transition: background .2s; }
+.large-list li { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.25fr) 90px auto minmax(145px, max-content); align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: #f8fafd; font-size: 14px; transition: background .2s; }
 .large-list li:hover { background: #f1f4fd; }
 .large-list li.significant { background: #f0f4ff; box-shadow: inset 3px 0 #4861db; }
 .large-list button { font-size: 12px; padding: 6px 10px; }

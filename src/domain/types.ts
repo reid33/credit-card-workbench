@@ -37,6 +37,7 @@ export interface WorkLedgerEntry {
   status: WorkStatus | 'received';
   note?: string;
   expenseKey?: string;
+  linkedIncomeId?: string;
 }
 export type SpendingNature = keyof typeof NATURE_LABELS;
 export type Beneficiary = keyof typeof BENEFICIARY_LABELS;
@@ -90,8 +91,12 @@ export interface Card {
 
 export interface Transaction extends SpendingProfile {
   id: string;
+  batchId?: string;
+  learnedRuleId?: string;
+  duplicateReviewed?: boolean;
   isWorkAdvance?: boolean;
   workReimbursementStatus?: WorkStatus;
+  /** Funding instrument: a credit card or a bank account (disjoint IDs). */
   cardId: string;
   type: TransactionType;
   merchant: string;
@@ -140,6 +145,64 @@ export interface RepaymentRecord {
   paidDate: string;
   evidenceType: EvidenceType;
   note?: string;
+  batchId?: string;
+}
+
+export const ACCOUNT_TYPES = { checking: '活期储蓄', savings: '定期 / 储蓄', brokerage_cash: '券商资金户', digital_wallet: '电子钱包' };
+export const TRANSFER_KINDS = { bank_transfer: '银行互转', card_repayment: '储蓄卡还信用卡', brokerage_transfer: '理财资金划转', work_deposit: '单位备用金划入' };
+export const INCOME_TYPES = { salary: '工资收入', investment: '已实现收益 / 分红', family_gift: '长辈赠与', reimbursement: '报销回款', other: '其他收入' };
+export const WORK_ACCOUNT = 'work:receivable';
+
+export interface BankAccount {
+  id: string;
+  bankName: string;
+  alias: string;
+  last4: string;
+  accountType: keyof typeof ACCOUNT_TYPES;
+  openingDate: string;
+  openingBalanceCents: number;
+  reconciledBalanceCents?: number;
+  reconciledAsOf?: string;
+  themeColor: string;
+}
+
+export interface AccountTransfer {
+  id: string;
+  date: string;
+  fromAccountId: string;
+  toAccountId: string;
+  amountCents: number;
+  kind: keyof typeof TRANSFER_KINDS;
+  linkedStatementId?: string;
+  linkedPaymentId?: string;
+  note: string;
+  batchId?: string;
+}
+
+export interface IncomeRecord {
+  id: string;
+  date: string;
+  accountId: string;
+  incomeType: keyof typeof INCOME_TYPES;
+  source: string;
+  amountCents: number;
+  note: string;
+  batchId?: string;
+}
+
+export interface JournalEntry {
+  id: string;
+  sourceType: 'transaction' | 'work' | 'income' | 'transfer' | 'repayment';
+  sourceId: string;
+  date: string;
+  status: 'posted' | 'voided';
+}
+
+export interface Posting {
+  journalId: string;
+  accountCode: string;
+  debitCents: number;
+  creditCents: number;
 }
 
 export interface ImportBatch {
@@ -170,6 +233,12 @@ export interface LedgerData {
   netWorthSnapshots?: NetWorthSnapshot[];
   subjects?: PhysicalSubject[];
   workEntries?: WorkLedgerEntry[];
+  workOpeningCents?: number;
+  bankAccounts?: BankAccount[];
+  accountTransfers?: AccountTransfer[];
+  incomeRecords?: IncomeRecord[];
+  journalEntries?: JournalEntry[];
+  postings?: Posting[];
   settings: AppSettings;
   updatedAt: string;
 }
@@ -211,7 +280,12 @@ export const TRANSACTION_TYPES: TransactionType[] = [
 ];
 
 export const EMPTY_LEDGER: LedgerData = {
-  schemaVersion: 1,
+  schemaVersion: 2,
+  bankAccounts: [],
+  accountTransfers: [],
+  incomeRecords: [],
+  journalEntries: [],
+  postings: [],
   cards: [],
   transactions: [],
   refundAllocations: [],

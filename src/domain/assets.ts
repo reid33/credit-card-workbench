@@ -1,4 +1,5 @@
 import { analyzeSpending } from './analytics';
+import { accountBalance } from './accounts';
 import { calculateStatementRemaining, periodMonths } from './calculations';
 import { formatCents, sumCents } from './money';
 import type { LedgerData } from './types';
@@ -11,6 +12,7 @@ export const CNY_RATES = { CNY: 100, HKD: 92, USD: 720 } as const;
 
 export interface AssetItem {
   id: string;
+  linkedBankAccountId?: string;
   name: string;
   category: keyof typeof ASSET_CATEGORIES;
   platform: string;
@@ -49,14 +51,32 @@ export function valueHolding(item: AssetItem) {
 
 type Holding = ReturnType<typeof valueHolding>;
 
-function totals(data: LedgerData, holdings: Holding[]) {
+// Bank cash is valued at book balance once, even if several old cash positions
+// refer to it. Keep editable positions separate from the allocation projection.
+function portfolio(data: LedgerData) {
+  const banks = data.bankAccounts ?? [];
+  const linked = new Set(banks.map(bank => bank.id));
+  const holdings = (data.assets ?? []).map(item => ({ ...valueHolding(item), mirrored: linked.has(item.linkedBankAccountId ?? '') }));
+  const active: Holding[] = holdings.filter(item => !item.mirrored);
+  let overdraftCents = 0;
+  for (const bank of banks) {
+    const balance = accountBalance(data, bank.id);
+    if (balance < 0) overdraftCents = checkAmount(overdraftCents - balance);
+    else active.push(valueHolding({ id: bank.id, name: bank.alias, platform: bank.bankName, category: 'cash', currency: 'CNY',
+      costCents: balance, marketValueCents: balance, updatedAt: bank.openingDate, riskLevel: 'low',
+      liquidity: bank.accountType === 'savings' ? 'low' : 'high' }));
+  }
+  return { holdings, active, overdraftCents };
+}
+
+function totals(data: LedgerData, { active: holdings, overdraftCents }: ReturnType<typeof portfolio>) {
   const totalAssetsCents = checkAmount(sumCents(holdings.map(row => row.valueCnyCents)));
-  const totalLiabilitiesCents = sumCents(data.statements.map(row => calculateStatementRemaining(row, data.repayments)));
+  const totalLiabilitiesCents = checkAmount(overdraftCents + sumCents(data.statements.map(row => calculateStatementRemaining(row, data.repayments))));
   return { totalAssetsCents, totalLiabilitiesCents, netWorthCents: totalAssetsCents - totalLiabilitiesCents };
 }
 
 export function calculateNetWorth(data: LedgerData) {
-  return totals(data, (data.assets ?? []).map(valueHolding));
+  return totals(data, portfolio(data));
 }
 
 function mergeSnapshot(history: NetWorthSnapshot[], current: NetWorthSnapshot) {
@@ -76,8 +96,9 @@ function allocation<K extends string>(holdings: Holding[], total: number, labels
 }
 
 export function analyzeAssets(data: LedgerData, month: string) {
-  const holdings = (data.assets ?? []).map(valueHolding).sort((a, b) => b.valueCnyCents - a.valueCnyCents);
-  const current = { month, ...totals(data, holdings) };
+  const positions = portfolio(data);
+  const holdings = positions.active;
+  const current = { month, ...totals(data, positions) };
   const totalCostCents = checkAmount(sumCents(holdings.map(item => item.costCnyCents)));
   const profitCents = current.totalAssetsCents - totalCostCents;
   const allocations = {
@@ -101,7 +122,8 @@ export function analyzeAssets(data: LedgerData, month: string) {
     : current.totalAssetsCents ? '高风险持仓未过半，按季度复核风险比例和近期到期资金。' : '录入持仓后可评估风险集中度。';
   return {
     ...current, totalCostCents, profitCents, returnRate: totalCostCents ? profitCents / totalCostCents : null,
-    holdings, allocations, trend, cashCents, observedMonths, monthlyRigidCents, reserveMonths, shortfallCents,
+    holdings: positions.holdings.sort((a, b) => b.valueCnyCents - a.valueCnyCents), overdraftCents: positions.overdraftCents,
+    allocations, trend, cashCents, observedMonths, monthlyRigidCents, reserveMonths, shortfallCents,
     highRiskShare, reserveAdvice, riskAdvice,
   };
 }

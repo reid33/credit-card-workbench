@@ -30,7 +30,7 @@ describe('asset values in RMB cents', () => {
   });
 
   it('uses only credit card remaining balances, deducting payments after a snapshot exactly once', () => {
-    const data = { ...DEMO_DATA, assets: [] };
+    const data = { ...EMPTY_LEDGER, statements: DEMO_DATA.statements, repayments: DEMO_DATA.repayments };
     expect(calculateNetWorth(data)).toEqual({ totalAssetsCents: 0, totalLiabilitiesCents: 668600, netWorthCents: -668600 });
     const repayments = [...data.repayments, { ...data.repayments[0], paymentId: 'new', amountCents: 10000, paidDate: '2026-12-15' }];
     expect(calculateNetWorth({ ...data, repayments }).netWorthCents).toBe(-658600);
@@ -70,7 +70,7 @@ describe('asset values in RMB cents', () => {
     expect(expenses.every(item => item.spendingNature && item.beneficiary)).toBe(true);
     expect(new Set(expenses.map(row => row.beneficiary)).size).toBe(6);
     expect(new Set(expenses.map(row => row.spendingNature)).size).toBe(3);
-    const changed = { ...DEMO_DATA, assets: [cash] };
+    const changed = { ...EMPTY_LEDGER, statements: DEMO_DATA.statements, repayments: DEMO_DATA.repayments, netWorthSnapshots, assets: [cash] };
     const next = withCurrentSnapshot(changed, DEMO_MONTH);
     expect(next.netWorthSnapshots!.slice(0, 23)).toEqual(netWorthSnapshots!.slice(0, 23));
     expect(analyzeAssets(changed, DEMO_MONTH).trend[23]).toEqual({ month: DEMO_MONTH, ...calculateNetWorth(changed) });

@@ -1,5 +1,8 @@
 import { BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, type LedgerData } from '../domain/types';
 import { summarizeWorkLedger, validateWorkEntry, WORK_STATUSES } from '../domain/workLedger';
+import { validateBankDocuments } from '../domain/accounts';
+import { withJournal } from '../domain/journal';
+import { auditJournal } from '../domain/auditEngine';
 import { ASSET_CATEGORIES, CNY_RATES, LIQUIDITY_LEVELS, RISK_LEVELS, valueHolding, withCurrentSnapshot } from '../domain/assets';
 import { DEMO_DATA, DEMO_MONTH, emptyLedger } from './demoData';
 import type { BackupDiff, LedgerRepository, StorageMode } from './repository';
@@ -14,8 +17,10 @@ function clone<T>(value: T): T {
 }
 
 function normalizeLedger(data: LedgerData): LedgerData {
-  return { ...data, assets: data.assets ?? [], netWorthSnapshots: data.netWorthSnapshots ?? [],
+  const normalized = { ...data, schemaVersion: 2, assets: data.assets ?? [], netWorthSnapshots: data.netWorthSnapshots ?? [],
+    bankAccounts: data.bankAccounts ?? [], incomeRecords: data.incomeRecords ?? [], accountTransfers: data.accountTransfers ?? [],
     workEntries: data.workEntries ?? [], subjects: data.subjects ?? [] };
+  return data.schemaVersion === 1 || !data.journalEntries || !data.postings ? withJournal(normalized) : normalized;
 }
 
 const includesKey = (labels: object, key: string) => Object.prototype.hasOwnProperty.call(labels, key);
@@ -30,6 +35,9 @@ function validatePortfolio(data: LedgerData) {
       || !includesKey(ASSET_CATEGORIES, item.category) || !includesKey(CNY_RATES, item.currency)
       || !includesKey(RISK_LEVELS, item.riskLevel) || !includesKey(LIQUIDITY_LEVELS, item.liquidity)) throw new Error('备份中的持仓字段无效或编号重复');
     ids.add(item.id);
+    if (item.linkedBankAccountId !== undefined && !data.bankAccounts?.some(row => row.id === item.linkedBankAccountId)) {
+      throw new Error('持仓绑定的银行账户不存在');
+    }
     const holding = valueHolding(item);
     totalValue += holding.valueCnyCents;
     totalCost += holding.costCnyCents;
@@ -46,15 +54,18 @@ function validatePortfolio(data: LedgerData) {
 
 function validateBackup(raw: string): LedgerData {
   const parsed: unknown = JSON.parse(raw);
-  if (!parsed || typeof parsed !== 'object' || (parsed as LedgerData).schemaVersion !== 1) throw new Error('备份版本不受支持，仅支持 schemaVersion 1');
+  if (!parsed || typeof parsed !== 'object' || ![1, 2].includes((parsed as LedgerData).schemaVersion)) throw new Error('备份版本不受支持，仅支持 schemaVersion 1 或 2');
   const data = parsed as LedgerData;
   const arrayKeys: Array<'cards' | 'transactions' | 'statements' | 'repayments' | 'refundAllocations' | 'importBatches'> = ['cards', 'transactions', 'statements', 'repayments', 'refundAllocations', 'importBatches'];
   for (const key of arrayKeys) {
     if (!Array.isArray(data[key])) throw new Error(`备份缺少数组字段：${key}`);
   }
-  for (const key of ['assets', 'netWorthSnapshots', 'categoryRules', 'subjects', 'workEntries'] as const) {
+  for (const key of ['assets', 'netWorthSnapshots', 'categoryRules', 'subjects', 'workEntries',
+    'bankAccounts', 'incomeRecords', 'accountTransfers', 'journalEntries', 'postings'] as const) {
     if (data[key] !== undefined && !Array.isArray(data[key])) throw new Error(`备份字段须为数组：${key}`);
   }
+  if (data.schemaVersion === 2 && (!data.journalEntries || !data.postings)) throw new Error('v2 备份缺少分录或过账行');
+  validateBankDocuments(data);
   const subjects = new Set(['car']);
   for (const item of data.subjects ?? []) {
     if (!item || typeof item.id !== 'string' || !item.id || subjects.has(item.id) || includesKey(BENEFICIARY_LABELS, item.id)
@@ -79,7 +90,14 @@ function validateBackup(raw: string): LedgerData {
   }
   const work = summarizeWorkLedger(data);
   const settled = new Set<string>();
+  const linkedIncomes = new Set<string>();
   for (const item of data.workEntries ?? []) {
+    if (item.linkedIncomeId !== undefined) {
+      const income = data.incomeRecords?.find(row => row.id === item.linkedIncomeId);
+      if (!income || !item.expenseKey || income.incomeType !== 'reimbursement' || income.amountCents !== item.amountCents
+        || income.date !== item.date || linkedIncomes.has(income.id)) throw new Error('银行报销关联无效或重复');
+      linkedIncomes.add(income.id);
+    }
     if (!item.expenseKey) continue;
     const expense = work.expenses.find(row => row.key === item.expenseKey);
     if (item.type !== 'reimbursement_in' || !expense || expense.status !== 'reimbursed'
@@ -87,7 +105,10 @@ function validateBackup(raw: string): LedgerData {
     settled.add(item.expenseKey);
   }
   validatePortfolio(data);
-  return normalizeLedger(data);
+  const next = normalizeLedger(data);
+  const [problem] = auditJournal(next);
+  if (problem) throw new Error(`备份分录校验失败：${problem.message}`);
+  return next;
 }
 
 export function calculateBackupDiff(next: LedgerData, current: LedgerData): BackupDiff {
@@ -105,6 +126,9 @@ export function calculateBackupDiff(next: LedgerData, current: LedgerData): Back
     assetsAdded: countDifference(next.assets ?? [], current.assets ?? []),
     assetsRemoved: countDifference(current.assets ?? [], next.assets ?? []),
     snapshotCount: next.netWorthSnapshots?.length ?? 0,
+    bankCount: next.bankAccounts?.length ?? 0,
+    incomeCount: next.incomeRecords?.length ?? 0,
+    transferCount: next.accountTransfers?.length ?? 0,
   };
 }
 
@@ -120,8 +144,9 @@ export class IndexedDbRepository implements LedgerRepository {
   }
 
   private forStorage(data: LedgerData) {
-    const normalized = normalizeLedger(data);
-    return data.assets?.length || data.netWorthSnapshots?.length ? withCurrentSnapshot(normalized, this.currentMonth) : normalized;
+    const normalized = withJournal(normalizeLedger(data));
+    validateBankDocuments(normalized);
+    return data.assets?.length || data.bankAccounts?.length || data.netWorthSnapshots?.length ? withCurrentSnapshot(normalized, this.currentMonth) : normalized;
   }
 
   private open(): Promise<IDBDatabase | undefined> {
@@ -193,7 +218,7 @@ export class IndexedDbRepository implements LedgerRepository {
   }
 
   async exportJson(data?: LedgerData): Promise<string> {
-    return JSON.stringify({ ...this.forStorage(data ?? await this.load()), schemaVersion: 1 }, null, 2);
+    return JSON.stringify(this.forStorage(data ?? await this.load()), null, 2);
   }
 
   async diffBackup(raw: string, current?: LedgerData): Promise<BackupDiff> {

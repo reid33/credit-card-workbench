@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, Baby, Box, Gift, Heart, House, Plus, UserRound, UsersRound } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { addSubject, analyzeEntities, BENEFICIARY_LABELS, CAR_CATEGORIES, formatCents, NATURE_LABELS, type Beneficiary } from '../domain';
+import { addSubject, analyzeEntities, BENEFICIARY_LABELS, CAR_CATEGORIES, formatCents, NATURE_LABELS, spendingAccounts, type Beneficiary } from '../domain';
 import { cardLabel, Change, Meter, moneyTick, percent, tick } from './analyticsCharts';
 import { Badge, Button, CardSurface, cn, Field, inputClass, Modal, StatusBadge } from './components';
 import { useLedger } from './context';
@@ -105,7 +105,7 @@ function SubjectDetails({ item, year }: { item: Entity; year: number }) {
       </div>
       <div className="mt-3 divide-y divide-slate-100">{rows.map(row => <Link key={row.id} to={`/ledger?transaction=${encodeURIComponent(row.id)}`}
         className="flex flex-wrap items-center gap-3 py-3 text-sm hover:text-brand">
-        <div className="min-w-0"><b className="break-all">{row.merchant}</b><p className="insight-caption">{row.transactionDate} · {cardLabel(data.cards.find(card => card.id === row.cardId))}</p></div>
+        <div className="min-w-0"><b className="break-all">{row.merchant}</b><p className="insight-caption">{row.transactionDate} · {cardLabel(spendingAccounts(data).find(card => card.id === row.cardId))}</p></div>
         <Badge>{row.category}</Badge>{row.carCategory && <Badge tone="blue">{CAR_CATEGORIES[row.carCategory]}</Badge>}
         <span className="text-xs text-slate-500">{BENEFICIARY_LABELS[row.beneficiary]} · {NATURE_LABELS[row.spendingNature]}</span>
         <StatusBadge status={row.reviewStatus} /><strong className="ml-auto flex items-center gap-1">{formatCents(row.amountCents)}<ArrowUpRight size={15} /></strong>

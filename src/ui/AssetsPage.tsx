@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, Landmark, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
@@ -28,11 +28,11 @@ function AssetHero({ report }: { report: AssetAnalysis }) {
     </div>
     <div className="my-6">
       <strong className="block break-all text-3xl font-black tracking-tight sm:text-5xl">{formatCents(report.netWorthCents)}</strong>
-      <p className="mt-3 text-xs leading-5 text-indigo-100">总资产 − 已录入信用卡账单待还 · 按余额快照扣减有效还款</p>
+      <p className="mt-3 text-xs leading-5 text-indigo-100">总资产包含银行实时余额，已绑定持仓自动去重 · 负债按账单快照扣减有效还款{report.overdraftCents > 0 && `，含透支 ${formatCents(report.overdraftCents)}`}</p>
     </div>
     <dl className="grid gap-4 border-t border-white/20 pt-5 text-xs text-indigo-100 sm:grid-cols-3">
       <div><dt>总资产</dt><dd className="mt-1 break-all text-xl font-bold text-white">{formatCents(report.totalAssetsCents)}</dd></div>
-      <div><dt><Link to="/cards?tab=statements" className="inline-flex items-center gap-1 hover:underline">信用卡待还负债 <ArrowUpRight size={13} /></Link></dt>
+      <div><dt><Link to="/cards?tab=statements" className="inline-flex items-center gap-1 hover:underline">信用卡待还及透支 <ArrowUpRight size={13} /></Link></dt>
         <dd className="mt-1 break-all text-xl font-bold text-white">{formatCents(report.totalLiabilitiesCents)}</dd></div>
       <div><dt>累计浮动盈亏 / 收益率</dt>
         <dd className={cn('mt-1 break-all font-bold', report.profitCents < 0 ? 'text-rose-200' : 'text-emerald-200')}>
@@ -141,9 +141,10 @@ function HoldingDialog({ editor: { action, item }, onClose }: { editor: Editor; 
           id: item?.id ?? crypto.randomUUID(), name: text('name'), platform: text('platform'), currency,
           costCents: parseMoneyToCents(text('cost')), marketValueCents, category: text('category') as AssetItem['category'],
           riskLevel: text('risk') as AssetItem['riskLevel'], liquidity: text('liquidity') as AssetItem['liquidity'],
-          updatedAt, note: text('note'),
+          updatedAt, note: text('note'), linkedBankAccountId: text('bank') || undefined,
         };
         if (!updated.name || !updated.platform) throw new Error('请填写持仓名称和托管平台');
+        if (updated.linkedBankAccountId && (updated.category !== 'cash' || updated.currency !== 'CNY')) throw new Error('仅人民币现金存款可绑定银行账户');
         if (item) assets[index] = updated;
         else assets.push(updated);
       }
@@ -173,6 +174,9 @@ function HoldingDialog({ editor: { action, item }, onClose }: { editor: Editor; 
           <Field label={`当前市值（${currency}）`}><input className={inputClass} required name="value" inputMode="decimal" defaultValue={item ? originalMoney(item.marketValueCents) : ''} /></Field>
         </div>
         <p className="insight-caption">按原币填写，最多两位小数。固定折算：1 {currency} = {formatCents(CNY_RATES[currency])} 人民币。</p>
+        {full && !!data.bankAccounts?.length && <Field label="绑定银行账户（仅人民币现金）" hint="绑定后仅使用银行实时余额参与汇总，该持仓的手工估值不再叠加。">
+          <select name="bank" className={inputClass} defaultValue={item?.linkedBankAccountId ?? ''}><option value="">独立持仓</option>
+            {data.bankAccounts.map(bank => <option key={bank.id} value={bank.id}>{bank.alias} · {bank.last4}</option>)}</select></Field>}
         {full && <Field label="备注（选填）"><textarea name="note" className={inputClass} defaultValue={item?.note} /></Field>}
       </>}
       {error && <p role="alert" className="break-all text-sm font-bold text-red-600">{error}</p>}
@@ -192,7 +196,7 @@ function Holdings({ report, open }: { report: AssetAnalysis; open: (editor: Edit
     && (!liquidity || item.liquidity === liquidity) && `${item.name} ${item.platform} ${item.currency}`.toLowerCase().includes(query.trim().toLowerCase()));
   return <CardSurface className="insight-panel">
     <div className="flex flex-wrap items-baseline justify-between gap-2"><h2>持仓明细 · {rows.length} / {report.holdings.length}</h2>
-      <p className="text-xs font-semibold text-slate-500">筛选市值 {formatCents(rows.reduce((sum, row) => sum + row.valueCnyCents, 0))} · 全部成本 {formatCents(report.totalCostCents)}</p></div>
+      <p className="text-xs font-semibold text-slate-500">独立持仓筛选市值 {formatCents(rows.reduce((sum, row) => sum + (row.mirrored ? 0 : row.valueCnyCents), 0))} · 含银行全部成本 {formatCents(report.totalCostCents)}</p></div>
     <div className="my-4 grid grid-cols-2 gap-2 md:grid-cols-5">
       <input type="search" className={cn(inputClass, 'col-span-2')} aria-label="搜索持仓" placeholder="名称、平台或币种" value={query} onChange={e => setQuery(e.target.value)} />
       <select className={inputClass} aria-label="筛选类别" value={category} onChange={e => setCategory(e.target.value)}><option value="">全部类别</option>{choices(ASSET_CATEGORIES)}</select>
@@ -206,7 +210,7 @@ function Holdings({ report, open }: { report: AssetAnalysis; open: (editor: Edit
         <td><b>{item.name}</b><p className="insight-caption">{item.platform} · {item.currency}</p>{item.note && <p className="insight-caption">{item.note}</p>}</td>
         <td><Badge tone="blue">{ASSET_CATEGORIES[item.category]}</Badge><p className="insight-caption">{RISK_LEVELS[item.riskLevel]} · {LIQUIDITY_LEVELS[item.liquidity]}</p></td>
         <td><span className="text-xs text-slate-500">成本 {originalMoney(item.costCents)}</span><p>市值 {originalMoney(item.marketValueCents)}</p></td>
-        <td><b>{formatCents(item.valueCnyCents)}</b><p className="insight-caption">占比 {percent(report.totalAssetsCents ? item.valueCnyCents / report.totalAssetsCents : 0)}</p></td>
+        <td>{item.mirrored ? <Link to={`/accounts?account=${encodeURIComponent(item.linkedBankAccountId!)}`} className="font-bold text-brand">银行已计入 ↗</Link> : <><b>{formatCents(item.valueCnyCents)}</b><p className="insight-caption">占比 {percent(report.totalAssetsCents ? item.valueCnyCents / report.totalAssetsCents : 0)}</p></>}</td>
         <td className={item.profitCents < 0 ? 'text-rose-700' : 'text-emerald-700'}><span className="block text-xs lg:hidden">浮动盈亏</span><b>{formatCents(item.profitCents, true)}</b><p className="text-xs">{rate(item.returnRate)}</p></td>
         <td><p className="mb-1 text-xs text-slate-500">更新于 {item.updatedAt.slice(0, 10)}</p>
           <div className="flex flex-wrap items-center gap-3 text-xs font-bold">
@@ -222,7 +226,11 @@ function Holdings({ report, open }: { report: AssetAnalysis; open: (editor: Edit
 
 export function AssetsPage() {
   const { data, repository } = useLedger();
-  const [editor, setEditor] = useState<Editor>();
+  const [params] = useSearchParams();
+  const [editor, setEditor] = useState<Editor | undefined>(() => {
+    const item = data.assets?.find(row => row.id === params.get('value'));
+    return item ? { action: 'value', item } : undefined;
+  });
   const month = repository.currentMonth;
   const report = useMemo(() => analyzeAssets(data, month), [data, month]);
   return <div className="insights">

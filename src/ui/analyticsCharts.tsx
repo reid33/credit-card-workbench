@@ -12,7 +12,8 @@ export const colors: Record<Category, string> = {
 };
 const brand = '#3f56d4';
 export const percent = (share: number) => `${(share * 100).toFixed(1)}%`;
-export const cardLabel = (card?: Card) => card ? `${card.cardName} · ${card.last4}${card.status === 'archived' ? '（归档）' : ''}` : '未知卡片';
+type Instrument = Pick<Card, 'id' | 'cardName' | 'last4' | 'status' | 'themeColor'>;
+export const cardLabel = (card?: Instrument) => card ? `${card.cardName} · ${card.last4}${card.status === 'archived' ? '（归档）' : ''}` : '未知卡片';
 
 export function Change({ value }: { value: SpendingAnalysis['comparison'] }) {
   const { changeRate, changeCents } = value;
@@ -133,7 +134,7 @@ export function DistributionDonut<K extends string>({ rows, selected, onSelect, 
 }
 
 export function Contributions({ rows, cards, onCard }: {
-  rows: SpendingAnalysis['cards']; cards?: Card[]; onCard?: (id: string) => void;
+  rows: SpendingAnalysis['cards']; cards?: Instrument[]; onCard?: (id: string) => void;
 }) {
   if (!rows.length) return <p className="py-8 text-center text-sm text-slate-500">本期暂无已确认消费</p>;
   return <div className="contributions">{rows.map(row => {

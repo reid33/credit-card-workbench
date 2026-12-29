@@ -7,10 +7,25 @@ describe('fictional two-year spending history', () => {
   const expenses = transactions.filter(row => row.type === 'expense');
   const months = periodMonths('2026-12', 24);
 
+  it('aligns every December bar and November comparator by transaction day in cents, without carrying over totals', () => {
+    const options = { view: 'month', month: '2026-12', basis: 'gross' } as const;
+    const { series } = analyzeSpending(DEMO_DATA, options);
+    const daily = (date: string) => expenses.filter(row => !row.isWorkAdvance && row.transactionDate === date && ['confirmed', 'auto_pass'].includes(row.reviewStatus))
+      .reduce((sum, row) => sum + row.amountCents, 0);
+    for (let index = 0; index < 31; index++) {
+      const day = String(index + 1).padStart(2, '0');
+      expect(series[index].amountCents).toBe(daily(`2026-12-${day}`));
+      expect(series[index].previousCents).toBe(index === 30 ? null : daily(`2026-11-${day}`));
+    }
+    expect(series[3]).toMatchObject({ key: '2026-12-04', amountCents: 128800, previousKey: '2026-11-04' });
+    expect(analyzeSpending(DEMO_DATA, { ...options, basis: 'net' }).series[3].amountCents).toBe(125800);
+  });
+
   it('is reproducible, uses distinct IDs and covers the full range with recurring and seasonal spending', () => {
     expect(generateDemoExpenses()).toEqual(generateDemoExpenses());
     expect(expenses.length).toBeGreaterThanOrEqual(180);
-    expect(expenses.length).toBeLessThanOrEqual(240);
+    expect(expenses.filter(row => !row.id.startsWith('special-')).length).toBeLessThanOrEqual(240);
+    expect(expenses.filter(row => row.subjectId === 'car').length).toBeGreaterThanOrEqual(24);
     expect(new Set(transactions.map(row => row.id)).size).toBe(transactions.length);
     expect(expenses.every(row => Number.isInteger(row.amountCents) && row.amountCents > 0 && cards.some(card => card.id === row.cardId))).toBe(true);
     expect(new Set(expenses.map(row => row.transactionDate.slice(0, 7)))).toEqual(new Set(months));

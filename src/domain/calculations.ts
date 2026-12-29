@@ -42,7 +42,7 @@ export function reviewStatusForImport(
 }
 
 export function calculateMonthlyMetrics(data: LedgerData, month: string): MonthlyMetrics {
-  const monthTransactions = data.transactions.filter((item) => item.transactionDate.startsWith(month));
+  const monthTransactions = data.transactions.filter((item) => !item.isWorkAdvance && item.transactionDate.startsWith(month));
   const confirmedExpenses = monthTransactions.filter(isConfirmedExpense);
   const pending = monthTransactions.filter(
     (item) => (item.type === 'expense' || item.type === 'utility_payment') && item.reviewStatus === 'pending',
@@ -51,7 +51,7 @@ export function calculateMonthlyMetrics(data: LedgerData, month: string): Monthl
   const refundTotal = refunds.reduce((total, item) => total + item.amountCents, 0);
   const allocatedToMonth = data.refundAllocations.reduce((total, allocation) => {
     const original = data.transactions.find((item) => item.id === allocation.expenseTransactionId);
-    return original && isConfirmedExpense(original) && original.transactionDate.startsWith(month)
+    return original && !original.isWorkAdvance && isConfirmedExpense(original) && original.transactionDate.startsWith(month)
       ? total + allocation.amountCents
       : total;
   }, 0);
@@ -171,7 +171,7 @@ export function getBatchRevocationDependencies(data: LedgerData, batchId: string
 } {
   const ids = new Set(data.transactions.filter((item) => item.importBatchId === batchId).map((item) => item.id));
   const statementIds = new Set(data.statements.filter((item) => item.importBatchId === batchId).map((item) => item.id));
-  const confirmedCount = data.transactions.filter((item) => ids.has(item.id) && item.reviewStatus === 'confirmed').length;
+  const confirmedCount = data.transactions.filter((item) => ids.has(item.id) && (item.reviewStatus === 'confirmed' || item.isWorkAdvance)).length;
   const refundAllocationCount = data.refundAllocations.filter((item) => ids.has(item.refundTransactionId) || ids.has(item.expenseTransactionId)).length;
   const repaymentCount = data.repayments.filter((item) => ids.has(item.statementId) || statementIds.has(item.statementId)).length;
   return {

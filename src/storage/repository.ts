@@ -8,6 +8,9 @@ export interface BackupDiff {
   transactionsAdded: number;
   transactionsRemoved: number;
   statementsChanged: number;
+  assetsAdded: number;
+  assetsRemoved: number;
+  snapshotCount: number;
 }
 
 export interface LedgerRepository {

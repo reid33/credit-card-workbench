@@ -1,4 +1,50 @@
-# 消费全景 · SpendLens 交接记录
+# 财务全景 · SpendLens 交接记录
+
+## 第四轮：主体账本与单位往来专项
+
+### 已完成
+
+- `/#/entities` 提供六类人物、爱车及自定义实物主体，支持年度对比、12 个月分布、按月下钻、毛额/净额切换。实物与人物正交，家庭消费总额不叠加实物。导入、手工新增、分类学习和回溯共用主体字段。
+- `/#/entities?tab=work` 按原消费金额记录垫付。总览、分析、历史诊断、主体和应急金支出基数均剔除单位消费，信用卡实际负债保留。划转与撤回不改交易日、账期和核实状态。全额报销单据关联原垫付，状态切换与表单入账共用一次核销逻辑。独立历史入账不核销当前明细。
+- 大额透视默认 > ¥1,000，可切换 > ¥300，不改系统导入核实阈值。诊断对比上期、上年同期与过去 24 个月有记录的月份均值。卡片筛选仅留原生箭头，配置环形图禁用扇区动画。
+- 新增的演示消费与单位往来均为虚构。旧演示库可先备份后重置载入新样本；旧个人账本缺省的专项数组按空数组读取。
+
+### 改动文件
+
+- `src/domain/`：`types.ts`、`workLedger.ts`、`entities.ts`、`calculations.ts`、`categoryLearner.ts`、`importers.ts`、`analytics.ts`、`diagnostics.ts`、`index.ts`；`workLedger.test.ts`、`entities.test.ts`、`diagnostics.test.ts`、`assets.test.ts`、`demoAnalytics.test.ts`。
+- `src/storage/`：`demoData.ts`、`indexedDbRepository.ts`。
+- `src/ui/`：`EntitiesPage.tsx`、`WorkLedger.tsx`、`EntitiesPage.test.tsx`、`App.tsx`、`components.tsx`、`pages.tsx`、`CategoryTools.tsx`、`AnalyticsPage.tsx`、`SpendingInsights.tsx`、`LargeExpenses.tsx`、`analyticsCharts.tsx`、`analytics.css`。另有 `src/styles.css`、`README.md`、`HANDOFF.md`。
+
+### 验证与下一步
+
+- 依次通过 `npm test`（12 个文件，72 项通过、0 失败，本轮新增 9 项）、`npx tsc --noEmit`（0 错误）、`npm run build`（2034 个模块，0 错误）。`tsc --noEmit -p tsconfig.app.json`、`git diff --check` 通过。专项联动测试使用 Node/jsdom，未启动浏览器。
+- 由宿主机复验 1280px 单行导航、窄屏布局、原生箭头、资产配置切换、爱车插画和主体分月下钻。初始单位专项含 5 笔往来：备用金 ¥1,000、垫付 ¥2,481、已报销 ¥1,380、待报销 ¥1,101、结余 −¥101。建议在真实 IndexedDB 中复验划转、报销后刷新、撤回和备份恢复。
+
+---
+
+## 第三轮：家庭财务管理
+
+### 已完成
+
+- 财务总览、六项主导航和 `/#/assets` 已接通。演示库以 2026-12 为本月，含 9 笔虚构持仓与 2025-01 至 2026-12 的快照。按原币整数分保存，固定参考汇率逐笔折算，净资产扣除全部已录入账单的动态待还额。高流动性现金按近 6 个月有净消费月份的月均刚性支出计算覆盖月数。
+- 消费分类、性质与受益人可同时指认、学习及回溯，保留手工指认；导入预览不计命中。分析和诊断复用原有交易日、确认状态、退款上限与卡片筛选口径。家庭看板可按成员展开明细，临时大额阈值同时影响两期日常基线。
+- 每日柱与上月虚线共用从两组单日分值计算的线性刻度，关闭日图插值动画。卡片选择器仅保留自定义箭头。
+
+### 改动文件
+
+- `src/domain/`：`types.ts`、`categoryLearner.ts`、`importers.ts`、`analytics.ts`、`diagnostics.ts`、`assets.ts`、`index.ts`；`categoryLearner.test.ts`、`demoAnalytics.test.ts`、`diagnostics.test.ts`、`assets.test.ts`。
+- `src/storage/`：`demoData.ts`、`indexedDbRepository.ts`、`repository.ts`，含旧库补空数组、快照更新与 JSON 恢复校验。
+- `src/ui/`：`App.tsx`、`components.tsx`、`pages.tsx`、`CategoryTools.tsx`、`AnalyticsPage.tsx`、`SpendingInsights.tsx`、`LargeExpenses.tsx`、`analyticsCharts.tsx`、`analytics.css`、`AssetsPage.tsx`、`analyticsCharts.test.tsx`、`AssetsPage.test.tsx`。
+- 根目录与样式：`src/styles.css`、`index.html`、`vitest.config.ts`、`README.md`、`HANDOFF.md`。
+
+### 验证与下一步
+
+- 依次通过 `npm test`（9 个文件、63 项通过、0 失败，含新增 16 项）、`npx tsc --noEmit`（0 错误）、`npm run build`（`tsc -b` 与 Vite 构建成功）。`tsc --noEmit -p tsconfig.app.json`、`git diff --check` 也已通过。Node/jsdom 验证了持仓增删改查、快照联动和图表 SVG 坐标；存储测试使用仓库的内存后端。本轮未启动浏览器。
+- 宿主机复验：旧演示库如需载入新样本，请先备份，再在演示模式重置（替换旧演示库修改）。检查 12 月 4 日柱高（毛额 ¥1,288，净额 ¥1,258）、11 月同日虚线、选择器单箭头和窄屏六项导航。修改持仓或记录还款后，核对总览、资产页和本月趋势端点；再切换个人库核对隔离。
+
+---
+
+以下为前两轮历史记录。
 
 ## 第二轮升级
 

@@ -16,14 +16,29 @@ button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 ::selection { background: rgba(54, 85, 216, .18); }
 
+.holding-table :is(th, td) { padding: 14px 8px; overflow-wrap: anywhere; }
+.holding-table td:first-child { width: 21%; }
+.holding-table button { min-height: 28px; }
+.holding-table button:hover { text-decoration: underline; }
+@media (max-width: 1023px) {
+  .holding-table, .holding-table tbody { display: block; }
+  .holding-table thead { display: none; }
+  .holding-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 16px 0; }
+  .holding-table td { padding: 0; }
+  .holding-table td:first-child { width: auto; }
+  .holding-table td:nth-child(even) { text-align: right; }
+  .holding-table td:last-child { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; text-align: left; }
+  .holding-table td:last-child button { min-height: 36px; }
+}
+
 .ledger-table :is(th, td) { padding: 12px clamp(8px, 1.25vw, 20px); overflow-wrap: anywhere; }
 .ledger-table td:nth-child(2) { width: 30%; }
 .ledger-table td:last-child button { padding: 6px 9px; font-size: 12px; white-space: nowrap; }
-@media (min-width: 800px) {
+@media (min-width: 960px) {
   .ledger-table :is(th, td):not(:nth-child(2)) { white-space: nowrap; }
   .ledger-table td:last-child { min-width: 155px; }
 }
-@media (max-width: 799px) {
+@media (max-width: 959px) {
   .ledger-table, .ledger-table tbody { display: block; }
   .ledger-table thead { display: none; }
   .ledger-table tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 16px; }

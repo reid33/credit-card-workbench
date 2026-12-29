@@ -1,4 +1,36 @@
-import type { Category, LedgerData, Transaction } from '../domain/types';
+import { withCurrentSnapshot, type AssetItem } from '../domain/assets';
+import { periodMonths } from '../domain/calculations';
+import { EMPTY_LEDGER, type CarCategory, type Category, type LedgerData, type ResolvedProfile, type Transaction } from '../domain/types';
+
+export const DEMO_MONTH = '2026-12';
+const demoTimestamp = '2026-12-29T09:00:00.000Z';
+
+const positions: Omit<AssetItem, 'id' | 'updatedAt'>[] = [
+  { name: '家庭应急活期', category: 'cash', platform: '晨光银行', costCents: 480000, marketValueCents: 480000, currency: 'CNY', riskLevel: 'low', liquidity: 'high', note: '家庭日常周转' },
+  { name: '三年期定期存款', category: 'cash', platform: '星海银行', costCents: 3000000, marketValueCents: 3112000, currency: 'CNY', riskLevel: 'low', liquidity: 'low' },
+  { name: '星辰宽基 ETF（模拟）', category: 'securities', platform: '星海证券', costCents: 4800000, marketValueCents: 5426800, currency: 'CNY', riskLevel: 'high', liquidity: 'high' },
+  { name: '全球科技指数 ETF（模拟）', category: 'securities', platform: '星海证券', costCents: 490000, marketValueCents: 566250, currency: 'USD', riskLevel: 'high', liquidity: 'high' },
+  { name: '海湾红利组合（模拟）', category: 'securities', platform: '蓝屿证券', costCents: 1600000, marketValueCents: 1432500, currency: 'HKD', riskLevel: 'high', liquidity: 'high' },
+  { name: '云帆安心货币基金', category: 'wealth', platform: '云帆财富', costCents: 800000, marketValueCents: 814100, currency: 'CNY', riskLevel: 'low', liquidity: 'high' },
+  { name: '青松均衡配置基金', category: 'wealth', platform: '青栀理财', costCents: 1500000, marketValueCents: 1470200, currency: 'CNY', riskLevel: 'medium', liquidity: 'medium' },
+  { name: '纯债稳健理财', category: 'fixed_income', platform: '云帆财富', costCents: 2200000, marketValueCents: 2278500, currency: 'CNY', riskLevel: 'low', liquidity: 'medium' },
+  { name: '晨星积存金（模拟）', category: 'other', platform: '晨光银行', costCents: 600000, marketValueCents: 695000, currency: 'CNY', riskLevel: 'medium', liquidity: 'medium' },
+];
+
+function demoProfile({ merchant, category, amountCents }: Transaction): ResolvedProfile {
+  if (merchant === '云杉影音月卡') return { spendingNature: 'recurring', beneficiary: 'family' };
+  if (merchant === '像素工坊' && amountCents < 60000) return { spendingNature: 'recurring', beneficiary: 'self' };
+  if (category === '医疗教育') return { spendingNature: 'essential', beneficiary: merchant === '蒲公英齿科' ? 'elder' : 'child' };
+  if (category === '餐饮') return { spendingNature: 'essential', beneficiary: amountCents < 8000 ? 'self' : 'family' };
+  if (category === '出行交通') return { spendingNature: 'essential', beneficiary: merchant === '风铃出行' ? 'spouse' : 'self' };
+  if (merchant === '星光超市' && amountCents < 50000) return { spendingNature: 'essential', beneficiary: 'family' };
+  if (category === '家庭人情') return { spendingNature: 'occasional', beneficiary: 'elder' };
+  return { spendingNature: 'occasional', beneficiary: /衣橱|花房|纸月|洗护/.test(merchant) ? 'spouse' : 'family' };
+}
+
+function profileExpense(row: Transaction): Transaction {
+  return row.type === 'expense' ? { ...row, ...demoProfile(row) } : row;
+}
 
 const cards = [
   { id: 'card-sea', bankName: '星海银行', cardName: '星海臻享白金卡', last4: '1001', creditLimitCents: 5000000, billingDay: 8, dueDay: 28, annualFeeMonth: 3, waiverRuleText: '12 次刷免', waiverManualProgress: { completed: 8, target: 12, updatedAt: '2026-12-01' }, tags: ['常用'], status: 'active' as const, themeColor: '#3655d8' },
@@ -10,7 +42,7 @@ const cards = [
   { id: 'card-archived', bankName: '远岚银行', cardName: '远岚经典卡', last4: '1007', creditLimitCents: 800000, billingDay: 10, dueDay: 1, annualFeeMonth: 8, waiverRuleText: '6 次刷免', tags: ['已注销'], status: 'archived' as const, themeColor: '#64748b' },
 ];
 
-const tx = (item: Omit<LedgerData['transactions'][number], 'sourceStatus'> & { sourceStatus?: 'imported' | 'statement_checked' }) => ({ sourceStatus: 'statement_checked' as const, ...item });
+const tx = (item: Omit<Transaction, 'sourceStatus'> & { sourceStatus?: Transaction['sourceStatus'] }) => profileExpense({ sourceStatus: 'statement_checked', ...item });
 
 // Fixed seed, invented merchants and integer cents. Keep the hand-crafted review
 // and reconciliation cases below independent of the generated spending history.
@@ -67,7 +99,7 @@ export function generateDemoExpenses(): Transaction[] {
       }
     }
   }
-  return result;
+  return result.map(profileExpense);
 }
 
 const ambiguousExpenses: Transaction[] = ([
@@ -81,12 +113,53 @@ const ambiguousExpenses: Transaction[] = ([
 ] as const).map(([date, merchant, cents], index) => ({
   id: `ambiguous-${index + 1}`, cardId: 'card-morning', type: 'expense', merchant,
   transactionDate: date, statementPeriod: date.slice(0, 7), amountCents: cents,
-  category: '其他', categoryConfidence: 'uncertain', sourceStatus: 'imported',
+  category: '其他', categoryConfidence: 'uncertain', sourceStatus: 'imported', spendingNature: 'occasional', beneficiary: 'family',
   reviewStatus: cents > 30000 ? 'confirmed' : 'auto_pass',
 }));
 
-export const DEMO_DATA: LedgerData = {
+// Separate deterministic fixtures keep the original spending and refund cases intact.
+function specialExpenses(): Transaction[] {
+  const rows: Transaction[] = [];
+  function add(date: string, merchant: string, cents: number, category: Category, extra: Partial<Transaction>) {
+    const period = date.slice(0, 7);
+    rows.push({ id: `special-${date}`, cardId: 'card-morning', type: 'expense', merchant, amountCents: cents,
+      transactionDate: date, statementPeriod: period, sourceStatus: 'statement_checked', reviewStatus: 'confirmed',
+      categoryConfidence: 'confirmed', category, spendingNature: 'occasional', beneficiary: 'family', ...extra });
+  }
+  for (const [index, month] of periodMonths(DEMO_MONTH, 24).entries()) {
+    const number = index % 12 + 1;
+    const car = (day: string, title: string, cents: number, carCategory: CarCategory) => add(`${month}-${day}`, title, cents, '出行交通', {
+      subjectId: 'car', carCategory, spendingNature: carCategory === 'insurance' ? 'recurring' : carCategory === 'other' ? 'occasional' : 'essential',
+    });
+    if (number % 3) car('06', '沿途加油站', 26800 + index * 345, 'energy');
+    else car('06', '公共充电站', 7650 + index * 132, 'energy');
+    if (number === 3) car('14', '年度车险服务', index < 12 ? 359000 : 326000, 'insurance');
+    if (number === 5 || number === 11) car('10', '常规保养中心', 45800 + index * 610, 'maintenance');
+    if (number % 3 === 0) car('18', '高速通行与停车', 8250 + index * 175, 'parking');
+    if (number === 9) car('08', '车辆年检服务', 26000, 'other');
+    if (number === 12) car('11', '自助洗车站', 3500, 'other');
+    if (number % 4 === 0) add(`${month}-13`, number === 8 ? '节日礼品店' : '聚会餐厅', 38600 + index * 1140,
+      number === 8 ? '家庭人情' : '餐饮', { beneficiary: 'social' });
+  }
+  add('2026-11-16', '差旅住宿服务', 138000, '住宿旅行', { isWorkAdvance: true, workReimbursementStatus: 'reimbursed' });
+  add('2026-12-07', '办公用品采购', 86500, '购物', { isWorkAdvance: true, workReimbursementStatus: 'submitted' });
+  return rows;
+}
+
+const demoLedger: LedgerData = {
   schemaVersion: 1,
+  subjects: [],
+  workEntries: [
+    { id: 'work-fund', type: 'deposit', title: '单位周转备用金', amountCents: 100000, date: '2026-11-01', status: 'received' },
+    { id: 'work-receipt', type: 'reimbursement_in', title: '差旅费报销', amountCents: 138000, date: '2026-11-25', status: 'received', expenseKey: 'card:special-2026-11-16' },
+    { id: 'work-print', type: 'expense', title: '会议资料印制', amountCents: 23600, date: '2026-12-12', status: 'pending' },
+  ],
+  assets: positions.map((item, index) => ({ ...item, id: `holding-${index + 1}`, updatedAt: demoTimestamp })),
+  netWorthSnapshots: periodMonths(DEMO_MONTH, 24).slice(0, -1).map((month, index) => {
+    const totalAssetsCents = 12500000 + 315000 * index + [0, 420000, 165000, -510000, 360000, 110000][index % 6];
+    const totalLiabilitiesCents = 138000 + (index * 79100) % 453000;
+    return { month, totalAssetsCents, totalLiabilitiesCents, netWorthCents: totalAssetsCents - totalLiabilitiesCents };
+  }),
   cards,
   transactions: [
     tx({ id: 'tx-01', cardId: 'card-sea', type: 'expense', merchant: '星光超市', amountCents: 128800, transactionDate: '2026-11-27', statementPeriod: '2026-12', category: '购物', reviewStatus: 'confirmed' }),
@@ -105,6 +178,7 @@ export const DEMO_DATA: LedgerData = {
     tx({ id: 'tx-14', cardId: 'card-sea', type: 'expense', merchant: '纸月百货', amountCents: 52900, transactionDate: '2025-12-28', statementPeriod: '2026-01', category: '购物', reviewStatus: 'confirmed' }),
     tx({ id: 'tx-15', cardId: 'card-sea', type: 'refund', merchant: '纸月百货退货', amountCents: 25000, transactionDate: '2026-01-06', statementPeriod: '2026-01', category: '购物', reviewStatus: 'auto_pass' }),
     ...generateDemoExpenses(),
+    ...specialExpenses(),
     ...ambiguousExpenses,
   ],
   refundAllocations: [
@@ -124,9 +198,11 @@ export const DEMO_DATA: LedgerData = {
   importBatches: [{ id: 'batch-demo', createdAt: '2026-12-01T09:00:00.000Z', sourceName: '虚构演示银行流水.xlsx', fingerprint: 'demo-2026', transactionIds: ['tx-01', 'tx-02', 'tx-03'], status: 'active' }],
   merchantRules: { 微光咖啡: '餐饮', 星光超市: '购物' },
   settings: { reviewThresholdCents: 30000, thresholdComparison: '>' },
-  updatedAt: '2026-12-29T09:00:00.000Z',
+  updatedAt: demoTimestamp,
 };
 
+export const DEMO_DATA = withCurrentSnapshot(demoLedger, DEMO_MONTH);
+
 export function emptyLedger(): LedgerData {
-  return { ...DEMO_DATA, schemaVersion: 1, cards: [], transactions: [], refundAllocations: [], statements: [], repayments: [], importBatches: [], merchantRules: {}, updatedAt: new Date().toISOString() };
+  return { ...structuredClone(EMPTY_LEDGER), updatedAt: new Date().toISOString() };
 }

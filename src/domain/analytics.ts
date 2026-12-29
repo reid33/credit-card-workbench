@@ -1,5 +1,14 @@
 import { isConfirmedExpense, isOverReviewThreshold, periodMonths } from './calculations';
-import { CATEGORIES, type AppSettings, type Category, type LedgerData, type Transaction } from './types';
+import { recurringMerchants, spendingProfile } from './categoryLearner';
+import {
+  BENEFICIARY_LABELS, CATEGORIES, NATURE_LABELS, type AppSettings, type Beneficiary, type Category,
+  type LedgerData, type SpendingNature, type ResolvedProfile, type Transaction,
+} from './types';
+
+type Expense = Transaction & ResolvedProfile;
+export const SPENDING_TIERS = { significant: 100000, attention: 30000 } as const;
+const natures = Object.keys(NATURE_LABELS) as SpendingNature[];
+const beneficiaries = Object.keys(BENEFICIARY_LABELS) as Beneficiary[];
 
 export type SpendingView = 'month' | 'year' | 'six' | 'twelve';
 export interface SpendingOptions {
@@ -48,8 +57,20 @@ function netExpenses(data: LedgerData) {
   return remaining;
 }
 
-function groupBy<K extends string>(rows: Transaction[], keyOf: (row: Transaction) => K) {
-  const groups = new Map<K, Transaction[]>();
+// Resolve refund caps across the whole ledger before excluding advances, cards
+// or months. A work purchase must still consume its share of a linked refund.
+export function personalExpenses(data: LedgerData, basis: SpendingOptions['basis'], cardId?: string) {
+  const net = basis === 'net' ? netExpenses(data) : undefined;
+  const recurring = recurringMerchants(data.transactions);
+  const expenses = data.transactions.filter(row => row.type === 'expense' && !row.isWorkAdvance && (!cardId || row.cardId === cardId))
+    .map(row => ({ ...row, ...spendingProfile(row, recurring) }));
+  const confirmed = expenses.filter(isConfirmedExpense);
+  const effective = net ? confirmed.map(row => ({ ...row, amountCents: net.get(row.id)! })).filter(row => row.amountCents > 0) : confirmed;
+  return { expenses, effective };
+}
+
+function groupBy<T extends Transaction, K extends string>(rows: T[], keyOf: (row: T) => K) {
+  const groups = new Map<K, T[]>();
   for (const row of rows) {
     const key = keyOf(row);
     const group = groups.get(key);
@@ -70,7 +91,7 @@ function summarize(rows: Transaction[], parentCents: number, parentCount: number
   };
 }
 
-function distribution<K extends string>(rows: Transaction[], keyOf: (row: Transaction) => K, keys?: readonly K[]) {
+function distribution<T extends Transaction, K extends string>(rows: T[], keyOf: (row: T) => K, keys?: readonly K[]) {
   const groups = groupBy(rows, keyOf);
   const sum = total(rows);
   return (keys ?? [...groups.keys()]).map(key => ({ key, ...summarize(groups.get(key) ?? [], sum, rows.length) }));
@@ -115,6 +136,79 @@ function inPeriod(months: string[]) {
   return (row: Transaction) => monthOf(row) >= months[0] && monthOf(row) <= months[months.length - 1];
 }
 
+function familyBreakdown(current: Expense[], previous: Expense[]) {
+  const now = groupBy(current, row => row.beneficiary);
+  const prior = groupBy(previous, row => row.beneficiary);
+  const sum = total(current);
+  const priorSum = total(previous);
+  return beneficiaries.map(key => {
+    const rows = now.get(key) ?? [];
+    const previousCents = total(prior.get(key) ?? []);
+    return {
+      key, ...summarize(rows, sum, current.length), previousCents,
+      previousShare: priorSum ? previousCents / priorSum : null,
+      categories: distribution(rows, categoryOf, CATEGORIES),
+      transactions: [...rows].sort(byAmount),
+    };
+  }).sort(byAmount);
+}
+
+function natureBreakdown(current: Expense[], previous: Expense[], effective: Expense[], months: string[], isLarge: (row: Transaction) => boolean) {
+  const end = months[months.length - 1];
+  const trendMonths = months.length === 1 ? periodMonths(end, 6) : months;
+  const byMonth = groupBy(effective, monthOf);
+  const series = trendMonths.map(month => {
+    const rows = byMonth.get(month) ?? [];
+    const sum = (key: SpendingNature) => total(rows.filter(row => row.spendingNature === key));
+    const essential = sum('essential');
+    const recurring = sum('recurring');
+    return { month, essential, recurring, occasional: sum('occasional'), rigidCents: essential + recurring };
+  });
+  const isExceptional = (row: Expense) => row.spendingNature === 'occasional' && isLarge(row);
+  const sum = total(current);
+  const exceptional = summarize(current.filter(isExceptional), sum, current.length);
+  const baseline = compareSpending(sum - exceptional.amountCents, total(previous.filter(row => !isExceptional(row))));
+  const fixed = current.filter(row => row.spendingNature === 'recurring');
+  const fixedCents = total(fixed);
+  const rigidCents = fixedCents + total(current.filter(row => row.spendingNature === 'essential'));
+  // Check multiple distinct months even in a one-month report. Only charge
+  // the selected window, averaging over all its months (including gaps).
+  const merchantKey = (row: Transaction) => row.merchant.normalize('NFKC').trim().toLowerCase();
+  const history = groupBy(effective.filter(inPeriod(periodMonths(end, 12))), merchantKey);
+  const subscriptions = [...groupBy(fixed, merchantKey)].map(([key, rows]) => {
+    const activeMonths = new Set(history.get(key)?.map(monthOf)).size;
+    return { merchant: rows[0].merchant, activeMonths, amountCents: total(rows), monthlyCents: Math.round(total(rows) / months.length) };
+  }).filter(row => row.activeMonths >= 2).sort(byAmount);
+  return {
+    breakdown: distribution(current, row => row.spendingNature, natures), series, exceptional, baseline, subscriptions,
+    rigidCents, rigidShare: sum ? rigidCents / sum : 0, monthlyRigidCents: Math.round(rigidCents / months.length),
+    fixedCents, fixedShare: sum ? fixedCents / sum : 0, monthlyFixedCents: Math.round(fixedCents / months.length),
+  };
+}
+
+function largeAttribution(large: Expense[], totalCents: number) {
+  const top = [...large].sort(byAmount).slice(0, 3);
+  const groups = [...groupBy(top, row => `${row.category}|${row.beneficiary}`).values()];
+  const lead = groups.sort((a, b) => total(b) - total(a))[0]?.[0];
+  return { count: top.length, share: totalCents ? total(top) / totalCents : 0, category: lead?.category, beneficiary: lead?.beneficiary };
+}
+
+function spendingHistory(effective: Expense[], current: Expense[], months: string[]) {
+  const historyMonths = periodMonths(months[0], 25).slice(0, -1);
+  const history = effective.filter(inPeriod(historyMonths));
+  const observed = (rows: Expense[]) => new Set(rows.map(monthOf)).size;
+  const mean = (rows: Expense[]) => Math.round(total(rows) / (observed(rows) || 1));
+  const yearAgo = periodMonths(months[months.length - 1], 12 + months.length).slice(0, months.length);
+  const priorYear = history.filter(inPeriod(yearAgo));
+  const pastTotal = total(history);
+  const share = (nature: SpendingNature) => pastTotal ? total(history.filter(row => row.spendingNature === nature)) / pastTotal : null;
+  return {
+    observedMonths: observed(history), monthly: compareSpending(mean(current), mean(history)),
+    yearOverYear: compareSpending(total(current), total(priorYear)), priorYearMonths: observed(priorYear),
+    fixedShare: share('recurring'), flexibleShare: share('occasional'),
+  };
+}
+
 export function analyzeSpending(data: LedgerData, options: SpendingOptions) {
   const { view, month, cardId, basis, category, threshold = data.settings } = options;
   const length = view === 'month' ? 1 : view === 'six' ? 6 : 12;
@@ -124,11 +218,7 @@ export function analyzeSpending(data: LedgerData, options: SpendingOptions) {
   const previousMonths = periods.slice(0, length);
   const daily = view === 'month';
   const keys = timeKeys(months);
-  const net = basis === 'net' ? netExpenses(data) : undefined;
-  const expenses = data.transactions.filter(row => row.type === 'expense' && (!cardId || row.cardId === cardId));
-  const confirmed = expenses.filter(isConfirmedExpense);
-  // A fully reversed purchase has no remaining spend, including for frequency and ticket size.
-  const effective = net ? confirmed.map(row => ({ ...row, amountCents: net.get(row.id)! })).filter(row => row.amountCents > 0) : confirmed;
+  const { expenses, effective } = personalExpenses(data, basis, cardId);
   const current = effective.filter(inPeriod(months));
   const previous = effective.filter(inPeriod(previousMonths));
   const cardIds = new Set(current.map(cardOf));
@@ -167,16 +257,25 @@ export function analyzeSpending(data: LedgerData, options: SpendingOptions) {
     dailyAverageCents: Math.round(comparison.amountCents / days),
     highest: current.reduce<Transaction | undefined>((max, row) => !max || row.amountCents > max.amountCents ? row : max, undefined),
     series, categories, detail,
+    history: spendingHistory(effective, current, months),
+    nature: natureBreakdown(current, previous, effective, months, isLarge),
+    members: familyBreakdown(current, previous),
     cards: distribution(current, cardOf, [...cardIds]).sort(byAmount),
     bands: distribution(current, bandOf, bands),
     merchants: merchants(current),
     large: {
       ...summarize(large, comparison.amountCents, current.length),
+      significantCount: current.filter(row => row.amountCents > SPENDING_TIERS.significant).length,
+      attentionCount: current.filter(row => row.amountCents > SPENDING_TIERS.attention).length,
       categories: distribution(large, categoryOf).sort(byAmount),
       cards: distribution(large, cardOf).sort(byAmount),
       months: timeline(large, months),
       daily: daily ? timeline(large, keys, true) : [],
-      transactions: [...large, ...unverified].sort(byAmount),
+      top: largeAttribution(large, comparison.amountCents),
+      transactions: [...large, ...unverified].sort(byAmount).map(row => ({
+        ...row, significant: row.amountCents > SPENDING_TIERS.significant,
+        share: isConfirmedExpense(row) && comparison.amountCents ? row.amountCents / comparison.amountCents : null,
+      })),
       unverifiedCount: unverified.length,
     },
   };

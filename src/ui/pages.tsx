@@ -4,6 +4,9 @@ import { AlertCircle, Archive, ArrowUpRight, Check, Download, FileSpreadsheet, F
 import * as XLSX from 'xlsx';
 import { CATEGORIES, TRANSACTION_TYPES, analyzeSpending, appendTransactions, calculateCoverage, calculateMonthlyMetrics, calculateStatementPaymentStatus, calculateStatementRemaining, categoryRules, formatCents, getBatchRevocationDependencies, isConfirmedExpense, markPossibleDuplicates, merchantSignature, needsCategory, validateRefundAllocation } from '../domain';
 import { CategoryDialog, CategoryInbox, LedgerTools } from './CategoryTools';
+import { BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, SPENDING_TIERS, calculateNetWorth, diagnoseSpending, physicalSubjects, recurringMerchants, spendingProfile } from '../domain';
+import { WorkTransfer } from './WorkLedger';
+import { HealthBadge } from './SpendingInsights';
 import { Change, SpendingChart, percent } from './analyticsCharts';
 import type { Card, Category, CoverageStatus, LedgerData, Statement, Transaction } from '../domain';
 import { importedReviewStatus, parseImportedRows, parseMarkdownTable, rowsToTransactions, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
@@ -18,30 +21,56 @@ const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 function cardName(data: LedgerData, id: string) { const card = data.cards.find((item) => item.id === id); return card ? `${card.bankName} · ${card.cardName} · ${card.last4}` : '未知卡片'; }
 
 export function DashboardPage() {
-  const { data, mode } = useLedger();
+  const { data, repository } = useLedger();
   const navigate = useNavigate();
-  const [month, setMonth] = useState(mode === 'demo' ? '2026-12' : currentMonth());
+  const [month, setMonth] = useState(repository.currentMonth);
   const [net, setNet] = useState(false);
   const metrics = useMemo(() => calculateMonthlyMetrics(data, month), [data, month]);
   const coverage = useMemo(() => calculateCoverage(data.statements.filter((item) => item.statementPeriod === month)), [data.statements, month]);
-  const pending = data.transactions.filter((item) => item.reviewStatus === 'pending' && (item.type === 'expense' || item.type === 'utility_payment'));
+  const pending = data.transactions.filter((item) => !item.isWorkAdvance && item.reviewStatus === 'pending' && (item.type === 'expense' || item.type === 'utility_payment'));
   const fees = data.transactions.filter((item) => ['annual_fee', 'interest', 'late_fee', 'installment_fee'].includes(item.type) && item.feeStatus !== 'resolved' && item.feeStatus !== 'refunded');
   const dueStatements = data.statements.filter(item => calculateStatementRemaining(item, data.repayments) > 0)
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-  const flagged = data.transactions.filter(item => item.reviewStatus === 'flagged');
+  const flagged = data.transactions.filter(item => !item.isWorkAdvance && item.reviewStatus === 'flagged');
   const basis = net ? 'net' : 'gross';
-  const monthly = useMemo(() => analyzeSpending(data, { month, basis, view: 'month' }), [data, basis, month]);
+  const monthly = useMemo(() => analyzeSpending(data, { month, basis, view: 'month',
+    threshold: { reviewThresholdCents: SPENDING_TIERS.significant, thresholdComparison: '>' } }), [data, basis, month]);
+  const worth = useMemo(() => calculateNetWorth(data), [data]);
+  const health = diagnoseSpending(monthly);
+  const nextWeek = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  const dueSoon = dueStatements.filter(item => item.dueDate <= nextWeek);
+  const urgent = dueSoon.length + pending.length + flagged.length + fees.length;
   const year = useMemo(() => analyzeSpending(data, { month, basis, view: 'year' }), [data, basis, month]);
   const analytics = `/analytics?month=${month}&basis=${basis}`;
   const timeline = [...data.repayments].sort((a, b) => b.paidDate.localeCompare(a.paidDate)).slice(0, 5);
   return <div className="space-y-6"><div className="flex flex-wrap items-end justify-between gap-3">
-    <div><p className="mb-1 text-xs font-bold text-brand">个人消费全景与用卡指挥台</p>
-      <h1 className="text-3xl font-black tracking-tight text-ink">消费总览</h1></div>
+    <div><p className="mb-1 text-xs font-bold text-brand">个人与家庭财务管理指挥台</p>
+      <h1 className="text-3xl font-black tracking-tight text-ink">财务总览</h1></div>
     <div className="flex flex-wrap gap-2">
       <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-600">统计月份<input type="month" value={month} onChange={event => event.target.value && setMonth(event.target.value)} className="bg-transparent outline-none" /></label>
       <Link className="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700" to={analytics}>深度消费分析 <ArrowUpRight size={17} /></Link>
     </div>
   </div>
+    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-[1.25fr_1fr_1fr]">
+      <Link to="/assets" className="min-w-0 rounded-2xl bg-gradient-to-br from-[#101e43] to-[#28569a] p-5 text-white shadow-card md:col-span-2 lg:col-span-1">
+        <p className="flex items-center justify-between text-sm font-bold text-indigo-100">家庭净资产 · 实时 <ArrowUpRight size={17} /></p>
+        <strong className="my-3 block break-all text-3xl font-black tracking-tight">{formatCents(worth.netWorthCents)}</strong>
+        <p className="text-xs leading-5 text-indigo-100">总资产 {formatCents(worth.totalAssetsCents)} − 信用卡待还 {formatCents(worth.totalLiabilitiesCents)}</p>
+      </Link>
+      <Link to={analytics} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-card hover:border-brand">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-slate-600">{month} · {net ? '本月净消费' : '本月消费毛额'}<HealthBadge rating={health.rating} /></div>
+        <strong className="my-3 block break-all text-3xl font-black tracking-tight text-brand">{formatCents(monthly.comparison.amountCents)}</strong>
+        <p className="text-xs leading-5 text-slate-500">刚性底线 {percent(monthly.nature.rigidShare)} · 日常基线 {formatCents(monthly.nature.baseline.amountCents)}</p>
+      </Link>
+      <CardSurface className="min-w-0">
+        <h2 className="flex items-center justify-between text-sm font-bold text-slate-600">紧急待办 <Badge tone={urgent ? 'amber' : 'green'}>{urgent} 项</Badge></h2>
+        <div className="mt-3 space-y-2 text-xs font-semibold">
+          <Link className="flex justify-between gap-2 hover:text-brand" to={`/cards?tab=statements&month=${dueSoon[0]?.statementPeriod ?? repository.currentMonth}`}>已逾期或 7 日内到期 <b className="text-red-600">{dueSoon.length} 张账单</b></Link>
+          <Link className="flex justify-between gap-2 hover:text-brand" to="/ledger?review=pending">待核实消费 / 缴费 <b>{pending.length} 笔</b></Link>
+          <div className="flex flex-wrap justify-between gap-2"><Link className="hover:text-brand" to="/ledger?review=flagged">异常 {flagged.length} 笔 →</Link><Link className="hover:text-brand" to="/cards">未处理费用 {fees.length} 笔 →</Link></div>
+        </div>
+      </CardSurface>
+    </div>
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1.8fr)_minmax(320px,1fr)]">
       <CardSurface className="min-w-0">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-black">消费脉搏</h2>
@@ -62,7 +91,7 @@ export function DashboardPage() {
       <CardSurface className="min-w-0 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-black">待办与提醒</h2><CategoryInbox /></div>
         <Link to={analytics} className="block rounded-xl bg-gradient-to-br from-[#314ac6] to-[#586fe5] p-4 text-white">
-          <p className="flex items-center justify-between text-sm font-bold">本月大额消费 <ArrowUpRight size={16} /></p>
+          <p className="flex items-center justify-between text-sm font-bold">本月显著大额 · &gt; ¥1,000 <ArrowUpRight size={16} /></p>
           <strong className="my-1 block text-2xl font-black">{formatCents(monthly.large.amountCents)}</strong>
           <p className="text-xs text-indigo-100">{monthly.large.count} 笔 · 占本月消费 {percent(monthly.large.share)}</p>
         </Link>
@@ -82,7 +111,7 @@ export function DashboardPage() {
     </div>
     <div className="grid gap-4 md:grid-cols-3">
       <KpiCard title="本月待本人核实" value={formatCents(metrics.pendingCents)} detail={`${metrics.pendingCount} 笔消费 / 缴费超过动态阈值`} icon={AlertCircle} tone="amber" onClick={() => navigate(`/ledger?review=pending&month=${month}`)} />
-      <KpiCard title="待还账单总额" value={formatCents(data.statements.reduce((total, statement) => total + calculateStatementRemaining(statement, data.repayments), 0))} detail="根据账单余额快照动态计算" icon={History} tone="red" onClick={() => navigate('/cards?tab=statements')} />
+      <KpiCard title="待还账单总额" value={formatCents(worth.totalLiabilitiesCents)} detail="根据账单余额快照动态计算" icon={History} tone="red" onClick={() => navigate('/cards?tab=statements')} />
       <KpiCard title="本月异常费用" value={formatCents(metrics.feeCents)} detail="查看信用卡中心费用台账" icon={SlidersHorizontal} tone="green" onClick={() => navigate('/cards')} />
     </div>
     <div className="grid gap-6 lg:grid-cols-[1fr_1.25fr]"><CardSurface><SectionHeading eyebrow="statement health" title="账单覆盖率" action={<span className="text-2xl font-black text-brand">{Math.round(coverage.ratio)}%</span>} /><Progress value={coverage.ratio} /><div className="mt-5 grid grid-cols-2 gap-3 text-sm">{([['complete', '完整明细', 'green'], ['partial', '部分明细', 'blue'], ['summaryOnly', '仅摘要', 'amber'], ['missing', '缺失', 'slate']] as const).map(([key, label, tone]) => <div key={key} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2"><span className="text-slate-500">{label}</span><Badge tone={tone}>{coverage[key]}</Badge></div>)}</div></CardSurface><CardSurface><SectionHeading eyebrow="repayment timeline" title="近期还款时间轴" action={<span className="text-xs font-bold text-slate-400">最近 5 笔</span>} />{timeline.length ? <div className="space-y-4">{timeline.map((payment) => <div key={payment.paymentId} className="flex items-center gap-3"><div className={cn('h-2.5 w-2.5 rounded-full ring-4', payment.evidenceType === 'bank_confirmed' ? 'bg-mint ring-emerald-50' : 'bg-amber-400 ring-amber-50')} /><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold text-slate-700">{cardName(data, payment.cardId)}</p><p className="text-xs text-slate-400">{payment.paidDate} · {payment.evidenceType === 'bank_confirmed' ? '银行已入账' : '用户声明'}</p></div><Money cents={payment.amountCents} /></div>)}</div> : <EmptyState title="还没有还款记录" detail="在账单与还款页录入第一笔还款。" />}</CardSurface></div>
@@ -165,8 +194,18 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
   const [refund, setRefund] = useState<Transaction>();
   const [identifying, setIdentifying] = useState<Transaction>();
   const [uncertain, setUncertain] = useState(false);
+  const [nature, setNature] = useState('');
+  const [member, setMember] = useState('');
+  const subjects = physicalSubjects(data);
+  const [scope, setScope] = useState('');
   const duplicateIds = useMemo(() => markPossibleDuplicates(data.transactions), [data.transactions]);
-  const filtered = data.transactions.filter(item => (!transactionId || item.id === transactionId)
+  const rows = useMemo(() => {
+    const recurring = recurringMerchants(data.transactions);
+    return data.transactions.map(item => item.type === 'expense' ? { ...item, ...spendingProfile(item, recurring) } : item);
+  }, [data.transactions]);
+  const filtered = rows.filter(item => (!transactionId || item.id === transactionId)
+    && (!scope || (scope === 'work' ? item.isWorkAdvance : scope === 'personal' ? !item.isWorkAdvance : item.subjectId === scope))
+    && (!nature || item.spendingNature === nature) && (!member || item.beneficiary === member)
     && (!uncertain || needsCategory(item))
     && (month === 'all' || item.transactionDate.startsWith(month)) && (cardId === 'all' || item.cardId === cardId)
     && (category === 'all' || item.category === category) && (type === 'all' || item.type === type)
@@ -190,13 +229,16 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
           <Link to="/ledger" replace className="rounded-lg px-2 py-2 hover:bg-slate-100">清除筛选</Link>
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-6">
         <label className="relative col-span-2"><Search size={16} className="absolute left-3 top-3 text-slate-400" />
           <input className={cn(inputClass, 'pl-9')} value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索商户或备注" />
         </label>
         <input aria-label="交易月份" className={cn(inputClass, 'min-w-0')} type="month" value={month === 'all' ? '' : month} onChange={e => setMonth(e.target.value || 'all')} />
         <select aria-label="卡片" className={inputClass} value={cardId} onChange={e => setCardId(e.target.value)}><option value="all">所有卡片</option>{data.cards.map(card => <option key={card.id} value={card.id}>{card.last4} · {card.bankName}</option>)}</select>
         <select aria-label="分类" className={inputClass} value={category} onChange={e => setCategory(e.target.value)}><option value="all">所有分类</option>{CATEGORIES.map(value => <option key={value}>{value}</option>)}</select>
+        <select aria-label="消费性质筛选" className={inputClass} value={nature} onChange={e => setNature(e.target.value)}><option value="">所有消费性质</option>{Object.entries(NATURE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
+        <select aria-label="人物归属筛选" className={inputClass} value={member} onChange={e => setMember(e.target.value)}><option value="">所有人物</option>{Object.entries(BENEFICIARY_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
+        <select aria-label="主体与专项筛选" className={inputClass} value={scope} onChange={e => setScope(e.target.value)}><option value="">全部账本</option><option value="personal">个人家庭</option><option value="work">单位垫付</option>{subjects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
         <select aria-label="类型" className={inputClass} value={type} onChange={e => setType(e.target.value)}><option value="all">所有类型</option>{TRANSACTION_TYPES.map(value => <option key={value} value={value}>{formatTransactionType(value)}</option>)}</select>
         <select aria-label="核实状态" className={inputClass} value={review} onChange={e => setReview(e.target.value)}><option value="all">所有核实状态</option><option value="pending">待核实</option><option value="confirmed">已确认</option><option value="flagged">疑似异常</option><option value="auto_pass">自动通过</option></select>
         <select aria-label="来源状态" className={inputClass} value={source} onChange={e => setSource(e.target.value)}><option value="all">所有来源状态</option><option value="imported">已导入</option><option value="statement_checked">账单已核对</option></select>
@@ -218,11 +260,14 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
           <td><Money cents={item.amountCents} /><p className="text-xs text-slate-500">{formatTransactionType(item.type)}</p></td>
           <td><select aria-label={`${item.merchant} 分类`} className="rounded-lg border border-transparent bg-transparent py-1 text-xs font-bold hover:border-slate-200" value={item.category} onChange={e => updateTransaction(item.id, { category: e.target.value as Category, categoryConfidence: 'confirmed' })}>
             {CATEGORIES.map(value => <option key={value}>{value}</option>)}
-          </select>{item.type === 'expense' && <button className={cn('block text-[11px] font-bold', needsCategory(item) ? 'text-amber-700' : 'text-brand')} onClick={() => setIdentifying(item)}>
+          </select>{item.spendingNature && item.beneficiary && <p className="text-[11px] text-slate-500">{NATURE_LABELS[item.spendingNature]} · {BENEFICIARY_LABELS[item.beneficiary]}</p>}
+          {item.subjectId && <p className="max-w-32 truncate text-[11px] text-indigo-700">{subjects.find(subject => subject.id === item.subjectId)?.name} {item.carCategory && CAR_CATEGORIES[item.carCategory]}</p>}
+          {item.type === 'expense' && <button className={cn('block text-[11px] font-bold', needsCategory(item) ? 'text-amber-700' : 'text-brand')} onClick={() => setIdentifying(item)}>
             {needsCategory(item) ? '待归类 · 指认' : item.categoryConfidence === 'learned' ? '已学习 · 调整' : '指认与学习'}
           </button>}</td>
           <td><StatusBadge status={item.reviewStatus} /><p className="mt-1 text-[11px] text-slate-500">{item.sourceStatus === 'imported' ? '已导入' : '账单已核对'}</p></td>
           <td><div className="flex flex-wrap justify-end gap-1">
+            {item.type === 'expense' && <WorkTransfer row={item} />}
             {item.reviewStatus === 'pending' && <Button variant="soft" onClick={() => confirm(item)}><Check size={14} />确认</Button>}
             {item.reviewStatus !== 'flagged' && item.reviewStatus !== 'confirmed' && <Button variant="danger" onClick={() => updateTransaction(item.id, { reviewStatus: 'flagged' })}>标异常</Button>}
             {item.type === 'refund' && <Button variant="ghost" onClick={() => setRefund(item)}><Link2 size={14} />关联</Button>}
@@ -261,8 +306,11 @@ export function ImportPage() {
   const parsedRows = useMemo(() => sourceRows.map(row => ({
     ...row,
     category: <>{row.category} {row.categoryConfidence === 'learned' && <Badge tone="green">已按学习规则归类</Badge>}
+      {row.spendingNature && <Badge>{NATURE_LABELS[row.spendingNature]}</Badge>}
+      {row.beneficiary && <Badge tone="purple">{BENEFICIARY_LABELS[row.beneficiary]}</Badge>}
+      {row.subjectId && <Badge tone="blue">{physicalSubjects(data).find(item => item.id === row.subjectId)?.name} {row.carCategory && CAR_CATEGORIES[row.carCategory]}</Badge>}
       {row.categoryConfidence === 'uncertain' && <Badge tone="amber">待归类</Badge>}</>,
-  })), [sourceRows]);
+  })), [sourceRows, data.subjects]);
   const readRows = (rows: RawImportedRow[], name: string, content: string) => {
     try {
       const parsed = parseImportedRows(rows, data.settings, name, categoryRules(data));
@@ -285,7 +333,14 @@ export function ImportPage() {
     } catch { notify('导入保存失败，请重试', 'error'); }
   };
   const exportBackup = async () => { const json = await repository.exportJson(data); const url = URL.createObjectURL(new Blob([json], { type: 'application/json' })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `credit-card-workbench-${new Date().toISOString().slice(0, 10)}.json`; anchor.click(); URL.revokeObjectURL(url); notify('JSON 备份已生成'); };
-  const loadBackup = async (file: File) => { try { const raw = await file.text(); const diff = await repository.diffBackup(raw, data); setBackupDiff({ ...diff, raw }); } catch (error) { notify(error instanceof Error ? error.message : '备份文件不可用', 'error'); } };
+  const loadBackup = async (file: File) => {
+    try {
+      const raw = await file.text();
+      const diff = await repository.diffBackup(raw, data);
+      setBackupDiff({ ...diff, raw });
+      notify(`持仓 +${diff.assetsAdded} / −${diff.assetsRemoved}，备份含 ${diff.snapshotCount} 个月净资产快照`);
+    } catch (error) { notify(error instanceof Error ? error.message : '备份文件不可用', 'error'); }
+  };
   const restore = async () => {
     if (!backupDiff) return;
     try {

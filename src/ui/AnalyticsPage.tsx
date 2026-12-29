@@ -1,13 +1,14 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  ArrowUpRight, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, CreditCard, Layers3, ReceiptText, TrendingUp, Wallet, X,
+  ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, CreditCard, Layers3, ReceiptText, TrendingUp, Wallet, X,
 } from 'lucide-react';
 import {
-  analyzeSpending, CATEGORIES, formatCents, type Category, type SpendingAnalysis, type SpendingView,
+  analyzeSpending, BENEFICIARY_LABELS, CATEGORIES, formatCents, SPENDING_TIERS, type Beneficiary, type Category, type SpendingAnalysis, type SpendingView,
 } from '../domain';
-import { cardLabel, CategoryDonut, Change, colors, Contributions, Meter, percent, SpendingChart } from './analyticsCharts';
+import { cardLabel, DistributionDonut, Change, colors, Contributions, Meter, percent, SpendingChart } from './analyticsCharts';
 import { LargeExpenses } from './LargeExpenses';
+import { DiagnosisPanel, FamilyPanel, NaturePanel } from './SpendingInsights';
 import { CategoryInbox } from './CategoryTools';
 import { CardSurface, EmptyState } from './components';
 import { useLedger } from './context';
@@ -122,7 +123,7 @@ function CategoryPanel({ report, view, onSelect }: { report: SpendingAnalysis; v
     <h2>分类消费分析</h2>
     <p className="insight-caption">选择环形图或分类行，展开月度走势和本期核心商户。</p>
     <div className="category-layout">
-      <CategoryDonut rows={categories} selected={detail?.category} onSelect={toggle} />
+      <DistributionDonut rows={categories} selected={detail?.category} palette={colors} onSelect={toggle} />
       <div>
         <div className="category-row category-header"><span>消费分类</span><span>消费金额</span><span>占比</span><span>笔数</span><span>笔均金额</span><span>{comparisons[view]}</span></div>
         {categories.map(row => <button className="category-row" key={row.key} onClick={() => toggle(row.key)} aria-expanded={detail?.category === row.key}>
@@ -189,17 +190,18 @@ export function AnalyticsPage() {
     setParams(next, { replace: true });
   }
   const [initialMonth] = useState(() => data.transactions.reduce((latest, row) =>
-    row.type === 'expense' && row.transactionDate > latest ? row.transactionDate : latest, '').slice(0, 7) || new Date().toISOString().slice(0, 7));
+    row.type === 'expense' && !row.isWorkAdvance && row.transactionDate > latest ? row.transactionDate : latest, '').slice(0, 7) || new Date().toISOString().slice(0, 7));
   const queryMonth = params.get('month') ?? '';
   const month = /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(queryMonth) ? queryMonth : initialMonth;
   const view = (Object.keys(views) as SpendingView[]).find(key => key === params.get('view')) ?? 'month';
   const cardId = data.cards.find(card => card.id === params.get('card'))?.id;
   const category = CATEGORIES.find(name => name === params.get('category'));
+  const member = (Object.keys(BENEFICIARY_LABELS) as Beneficiary[]).find(key => key === params.get('member'));
   const net = params.get('basis') === 'net';
-  const threshold = ['50000', '100000'].find(value => value === params.get('threshold')) ?? '';
+  const threshold = params.get('threshold') === String(SPENDING_TIERS.attention) ? SPENDING_TIERS.attention : SPENDING_TIERS.significant;
   const report = useMemo(() => analyzeSpending(data, {
     month, view, cardId, category, basis: net ? 'net' : 'gross',
-    threshold: threshold ? { reviewThresholdCents: Number(threshold), thresholdComparison: '>' } : data.settings,
+    threshold: { reviewThresholdCents: threshold, thresholdComparison: '>' },
   }), [data, month, view, cardId, category, net, threshold]);
 
   return <div className="insights">
@@ -225,12 +227,12 @@ export function AnalyticsPage() {
           <option value="">全部卡片</option>
           {data.cards.map(card => <option key={card.id} value={card.id}>{cardLabel(card)}</option>)}
         </select>
-        <ChevronDown size={15} aria-hidden />
       </label>
     </div>
     <Overview report={report} view={view} net={net} />
-    <p className="insight-caption">按交易日统计已确认和自动通过的普通消费。{net ? '已关联退款回溯至原消费，按剩余金额分档，全额退回不计笔数。' : '不扣除退款，不含缴费、还款和费用。'}</p>
+    <p className="insight-caption">按交易日统计已确认和自动通过的普通消费，剔除单位垫付。{net ? '已关联退款回溯至原消费，按剩余金额分档，全额退回不计笔数。' : '不扣除退款，不含缴费、还款和费用。'}当前大额档：&gt; {formatCents(threshold)}。</p>
     {!report.count && <EmptyState title="本期暂无已确认消费" detail="切换时间或卡片，或前往消费流水核实交易。" />}
+    {report.count > 0 && <DiagnosisPanel report={report} />}
     <div className="insight-pair trend-pair">
       <TrendPanel report={report} month={month} view={view} onMonth={month => update({ month, view: 'month' })} />
       <CardSurface className="insight-panel">
@@ -241,10 +243,12 @@ export function AnalyticsPage() {
         <Contributions rows={report.cards} cards={data.cards} onCard={id => update({ card: id === cardId ? '' : id })} />
       </CardSurface>
     </div>
-    <CategoryPanel report={report} view={view} onSelect={category => update({ category })} />
+    <NaturePanel report={report} />
     <div id="large-spending">
-      <LargeExpenses large={report.large} threshold={threshold} onThreshold={threshold => update({ threshold })} />
+      <LargeExpenses large={report.large} months={report.months} cardId={cardId} threshold={threshold} onThreshold={value => update({ threshold: String(value) })} />
     </div>
+    <FamilyPanel members={report.members} selected={member} onSelect={member => update({ member })} />
+    <CategoryPanel report={report} view={view} onSelect={category => update({ category })} />
     <TicketAndMerchantPanels report={report} />
   </div>;
 }

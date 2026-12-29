@@ -1,3 +1,5 @@
+import type { AssetItem, NetWorthSnapshot } from './assets';
+
 export type CardStatus = 'active' | 'archived';
 export type TransactionType =
   | 'expense'
@@ -20,7 +22,32 @@ export type Category =
   | '其他';
 export type SourceStatus = 'imported' | 'statement_checked';
 export type CategoryConfidence = 'uncertain' | 'confirmed' | 'learned' | 'inferred';
-export interface CategoryRule {
+export const NATURE_LABELS = { essential: '必需消费', recurring: '长期固定', occasional: '偶然消费' };
+export const BENEFICIARY_LABELS = { self: '自己', spouse: '配偶', child: '孩子', elder: '长辈', family: '家庭共用', social: '应酬人情' };
+export const CAR_CATEGORIES = { energy: '油费/充电', insurance: '车险', maintenance: '保养维修', parking: '停车过路', other: '洗车/其他' };
+export type CarCategory = keyof typeof CAR_CATEGORIES;
+export interface PhysicalSubject { id: string; name: string }
+export type WorkStatus = 'pending' | 'submitted' | 'reimbursed';
+export interface WorkLedgerEntry {
+  id: string;
+  date: string;
+  type: 'deposit' | 'reimbursement_in' | 'expense';
+  title: string;
+  amountCents: number;
+  status: WorkStatus | 'received';
+  note?: string;
+  expenseKey?: string;
+}
+export type SpendingNature = keyof typeof NATURE_LABELS;
+export type Beneficiary = keyof typeof BENEFICIARY_LABELS;
+export interface SpendingProfile {
+  spendingNature?: SpendingNature;
+  beneficiary?: Beneficiary;
+  subjectId?: string;
+  carCategory?: CarCategory;
+}
+export type ResolvedProfile = SpendingProfile & { spendingNature: SpendingNature; beneficiary: Beneficiary };
+export interface CategoryRule extends SpendingProfile {
   id: string;
   pattern: string;
   matchType: 'exact' | 'keyword';
@@ -61,8 +88,10 @@ export interface Card {
   themeColor: string;
 }
 
-export interface Transaction {
+export interface Transaction extends SpendingProfile {
   id: string;
+  isWorkAdvance?: boolean;
+  workReimbursementStatus?: WorkStatus;
   cardId: string;
   type: TransactionType;
   merchant: string;
@@ -137,6 +166,10 @@ export interface LedgerData {
   importBatches: ImportBatch[];
   merchantRules: Record<string, Category>;
   categoryRules?: CategoryRule[];
+  assets?: AssetItem[];
+  netWorthSnapshots?: NetWorthSnapshot[];
+  subjects?: PhysicalSubject[];
+  workEntries?: WorkLedgerEntry[];
   settings: AppSettings;
   updatedAt: string;
 }
@@ -186,6 +219,10 @@ export const EMPTY_LEDGER: LedgerData = {
   repayments: [],
   importBatches: [],
   merchantRules: {},
+  assets: [],
+  netWorthSnapshots: [],
+  subjects: [],
+  workEntries: [],
   settings: { reviewThresholdCents: 30000, thresholdComparison: '>' },
   updatedAt: new Date(0).toISOString(),
 };

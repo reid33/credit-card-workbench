@@ -48,24 +48,33 @@ function PointTooltip({ point }: { point: Point }) {
   </div>;
 }
 
-const tick = { fill: '#73819a', fontSize: 11 };
-function moneyTick(cents: number) {
-  return cents >= 1000000 ? `¥${Number((cents / 1000000).toFixed(1))}万` : `¥${cents / 100}`;
+export const tick = { fill: '#73819a', fontSize: 11 };
+export function moneyTick(cents: number) {
+  return Math.abs(cents) >= 1000000 ? `¥${Number((cents / 1000000).toFixed(1))}万` : `¥${cents / 100}`;
 }
 
-export function SpendingChart({ series, stacked, color = brand, onMonth }: {
+interface PlotProps {
   series: Point[]; stacked?: boolean; color?: string; onMonth?: (month: string) => void;
-}) {
+}
+
+export function SpendingChart(props: PlotProps) {
+  return <ResponsiveContainer width="100%" height="100%"><SpendingPlot {...props} /></ResponsiveContainer>;
+}
+
+// ResponsiveContainer injects the measured dimensions. Use the same linear
+// scale for both series; only axis/tooltip labels convert fen to yuan.
+export function SpendingPlot({ series, stacked, color = brand, onMonth, width = 0, height }: PlotProps & { width?: number; height?: number }) {
   const daily = series[0].key.length === 10;
-  const [width, setWidth] = useState(0);
   const plotWidth = Math.max(140, width - 71);
   const compactMonths = !daily && plotWidth / series.length < 30;
   // A fixed stride avoids Recharts' preserveEnd heuristic dropping a penultimate tick.
   const dayStride = Math.ceil(series.length * 32 / plotWidth);
   const compare = 'previousCents' in series[0];
   const gradientId = compare ? 'spending-trend' : 'category-trend';
-  return <ResponsiveContainer width="100%" height="100%" onResize={next => setWidth(Math.round(next))}>
-    <ComposedChart data={series} margin={{ top: 10, right: 16, bottom: 0, left: 0 }}
+  const peak = series.reduce((max, point) => Math.max(max, point.amountCents, point.previousCents ?? 0), 1);
+  const unit = Math.max(1, 10 ** Math.floor(Math.log10(peak / 4)));
+  const step = Math.ceil(peak / (4 * unit)) * unit;
+  return <ComposedChart width={width} height={height} data={series} margin={{ top: 10, right: 16, bottom: 0, left: 0 }}
       className={onMonth ? 'cursor-pointer' : ''}
       onClick={state => { if (state?.activeLabel) onMonth?.(String(state.activeLabel)); }}>
       <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
@@ -75,50 +84,50 @@ export function SpendingChart({ series, stacked, color = brand, onMonth }: {
       <XAxis dataKey="key" axisLine={false} tickLine={false} tick={compactMonths ? { ...tick, fontSize: 10 } : tick}
         tickMargin={9} interval={daily ? dayStride - 1 : 0}
         tickFormatter={(key: string) => `${Number(key.slice(-2))}${daily ? '日' : compactMonths ? '' : '月'}`} />
-      <YAxis width={55} axisLine={false} tickLine={false} tick={tick} tickFormatter={moneyTick} allowDecimals={false} />
+      <YAxis yAxisId={0} type="number" scale="linear" domain={[0, 4 * step]} ticks={[0, step, 2 * step, 3 * step, 4 * step]}
+        width={55} axisLine={false} tickLine={false} tick={tick} tickFormatter={moneyTick} allowDecimals={false} />
       <Tooltip cursor={{ stroke: '#c4ccef', fill: '#eef1fc' }} wrapperStyle={{ zIndex: 5 }}
         content={({ active, payload }) => active && payload?.[0] ? <PointTooltip point={payload[0].payload} /> : null} />
       {stacked ? CATEGORIES.map(name => <Bar key={name} dataKey={`composition.${name}`} stackId="large" fill={colors[name]} maxBarSize={32} animationDuration={350} />)
-        : daily ? <Bar dataKey="amountCents" fill={color} radius={[5, 5, 0, 0]} maxBarSize={26} animationDuration={350} />
+        : daily ? <Bar yAxisId={0} dataKey="amountCents" fill={color} radius={[5, 5, 0, 0]} maxBarSize={26} isAnimationActive={false} />
           : <Area type="monotone" dataKey="amountCents" stroke={color} strokeWidth={3} fill={`url(#${gradientId})`}
             dot={{ r: 3, fill: '#fff', strokeWidth: 2 }} activeDot={{ r: 5 }} animationDuration={400} />}
-      {compare && <Line dataKey="previousCents" type="monotone" stroke="#93a4c5" strokeDasharray="5 5" strokeWidth={2}
-        dot={false} activeDot={{ r: 4 }} animationDuration={350} />}
-    </ComposedChart>
-  </ResponsiveContainer>;
+      {compare && <Line yAxisId={0} dataKey="previousCents" type={daily ? 'linear' : 'monotone'} stroke="#93a4c5" strokeDasharray="5 5" strokeWidth={2}
+        dot={false} activeDot={{ r: 4 }} isAnimationActive={!daily} animationDuration={350} />}
+    </ComposedChart>;
 }
 
-type CategoryRow = SpendingAnalysis['categories'][number];
-export function CategoryDonut({ rows, selected, onSelect }: {
-  rows: CategoryRow[]; selected?: Category; onSelect: (key: Category) => void;
+type Slice<K> = { key: K; amountCents: number; share: number; label?: string; count?: number; previousCents?: number };
+export function DistributionDonut<K extends string>({ rows, selected, onSelect, palette }: {
+  rows: Slice<K>[]; selected?: K; onSelect?: (key: K) => void; palette: Record<K, string>;
 }) {
-  const [hovered, setHovered] = useState<Category>();
+  const [hovered, setHovered] = useState<K>();
   const focus = hovered ?? selected;
-  const center = rows.find(row => row.key === focus) ?? rows[0];
+  const center = rows.find(row => row.key === focus) ?? rows.reduce((a, b) => a.amountCents >= b.amountCents ? a : b);
   const slices = rows.filter(row => row.amountCents > 0);
   return <div className="insight-donut">
     {slices.length > 0 && <ResponsiveContainer width="100%" height="100%">
       <PieChart>
         <Pie data={slices} dataKey="amountCents" nameKey="key" innerRadius="70%" outerRadius="96%" startAngle={90} endAngle={-270}
-          paddingAngle={2} cornerRadius={5} animationDuration={400} cursor="pointer"
+          paddingAngle={2} cornerRadius={5} isAnimationActive={false} cursor={onSelect ? 'pointer' : 'default'}
           onMouseEnter={(_, index) => setHovered(slices[index].key)} onMouseLeave={() => setHovered(undefined)}
-          onClick={(_, index) => onSelect(slices[index].key)}>
-          {slices.map(row => <Cell key={row.key} fill={colors[row.key]} opacity={!focus || focus === row.key ? 1 : 0.52} />)}
+          onClick={(_, index) => onSelect?.(slices[index].key)}>
+          {slices.map(row => <Cell key={row.key} fill={palette[row.key]} opacity={!focus || focus === row.key ? 1 : 0.52} />)}
         </Pie>
         <Tooltip wrapperStyle={{ zIndex: 5 }} content={({ active, payload }) => {
-          const row: CategoryRow | undefined = payload?.[0]?.payload;
+          const row: Slice<K> | undefined = payload?.[0]?.payload;
           return active && row ? <div className="insight-tooltip">
-            <b>{row.key} · {row.count} 笔 · {percent(row.share)}</b>
+            <b>{row.label ?? row.key} · {row.count !== undefined && `${row.count} 笔 · `}{percent(row.share)}</b>
             <strong>{formatCents(row.amountCents)}</strong>
-            <div className="flex items-center justify-between gap-2">较上期 {formatCents(row.changeCents, true)} <Change value={row} /></div>
+            {row.previousCents !== undefined && <div className="flex items-center justify-between gap-2">较上期 {formatCents(row.amountCents - row.previousCents, true)} <Change value={compareSpending(row.amountCents, row.previousCents)} /></div>}
           </div> : null;
         }} />
       </PieChart>
     </ResponsiveContainer>}
     <div className="pointer-events-none absolute inset-0 grid place-content-center text-center">
-      {slices.length ? <><span className="text-xs font-bold text-slate-500">{!focus && '占比最高 · '}{center.key}</span>
+      {slices.length ? <><span className="text-xs font-bold text-slate-500">{!focus && '占比最高 · '}{center.label ?? center.key}</span>
         <strong className="my-1 text-3xl font-black tracking-tight">{percent(center.share)}</strong>
-        <span className="text-sm font-semibold text-slate-600">{formatCents(center.amountCents)}</span></> : '暂无消费'}
+        <span className="text-sm font-semibold text-slate-600">{formatCents(center.amountCents)}</span></> : '暂无数据'}
     </div>
   </div>;
 }

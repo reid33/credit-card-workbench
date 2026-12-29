@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeSpending } from './analytics';
-import { appendTransactions, categoryRules, classifyExpense, confirmCategory, deleteCategoryRule, needsCategory, saveCategoryRule } from './categoryLearner';
+import { appendTransactions, categoryRules, classifyExpense, confirmCategory, deleteCategoryRule, needsCategory, recurringMerchants, saveCategoryRule, spendingProfile } from './categoryLearner';
 import { parseImportedRows, parseMarkdownTable, rowsToTransactions } from './importers';
 import { EMPTY_LEDGER, type CategoryRule, type Transaction } from './types';
 import { DEMO_DATA, emptyLedger } from '../storage/demoData';
@@ -13,6 +13,35 @@ const expense: Transaction = {
 const data = { ...EMPTY_LEDGER, transactions: [expense, { ...expense, id: 'b' }, { ...expense, id: 'c', merchant: '扫码收款·星澜南馆' }] };
 
 describe('category confidence and learning', () => {
+  it('infers legacy profiles from distinct confirmed months, never from same-day duplicates or pending rows', () => {
+    const meal = { ...expense, category: '餐饮', reviewStatus: 'auto_pass' } as const;
+    const prior = { ...meal, transactionDate: '2026-11-20' };
+    const none = recurringMerchants([meal, meal, { ...prior, reviewStatus: 'pending' }]);
+    expect(spendingProfile(meal, none)).toEqual({ spendingNature: 'essential', beneficiary: 'family' });
+    const repeats = recurringMerchants([prior, meal]);
+    expect(spendingProfile(meal, repeats).spendingNature).toBe('recurring');
+    expect(spendingProfile({ ...meal, spendingNature: 'occasional', beneficiary: 'self' }, repeats))
+      .toEqual({ spendingNature: 'occasional', beneficiary: 'self' });
+  });
+
+  it('learns all three fields for history, preview, import and new entries while preserving manual decisions', () => {
+    const profile = { spendingNature: 'recurring', beneficiary: 'child' } as const;
+    const manual = confirmCategory(data, 'c', '餐饮', undefined, false, { beneficiary: 'elder' });
+    const learned = confirmCategory(manual, 'a', '医疗教育', { ...rule, ...profile }, true);
+    expect(learned.transactions.slice(0, 2)).toMatchObject([profile, { ...profile, reviewStatus: 'pending', statementPeriod: '2027-01' }]);
+    expect(learned.transactions[2].beneficiary).toBe('elder');
+    const preview = parseImportedRows([{ 日期: '2026-12-01', 商户: '星澜学堂', 金额: '72' }], learned.settings, 'paste', categoryRules(learned));
+    expect(preview[0]).toMatchObject({ category: '医疗教育', ...profile });
+    const imported = rowsToTransactions(preview, 'c', 'batch', learned.settings, () => 'import');
+    expect(imported[0]).toMatchObject(profile);
+    const next = appendTransactions(learned, [...imported, { ...expense, id: 'new' }]);
+    expect(next.transactions.slice(-2)).toMatchObject([profile, profile]);
+    expect(categoryRules(next)[0].hitCount).toBe(3);
+    const updated = saveCategoryRule(next, { ...rule, beneficiary: 'spouse' }, true);
+    expect(updated.transactions[0].beneficiary).toBe('child');
+    expect(updated.transactions[1]).toMatchObject({ beneficiary: 'spouse', spendingNature: 'recurring' });
+  });
+
   it('flags aggregators even with a suggested category, and distinguishes unknown and familiar merchants', () => {
     for (const prefix of ['特约商户', '快捷支付', '平台商户', '未知商户', '扫码收款']) {
       expect(classifyExpense(prefix + '·咖啡', [])).toMatchObject({ category: '餐饮', categoryConfidence: 'uncertain' });

@@ -1,13 +1,13 @@
 import { isOverReviewThreshold } from './calculations';
 import { classifyExpense } from './categoryLearner';
 import { parseMoneyToCents } from './money';
-import type { AppSettings, Category, CategoryConfidence, CategoryRule, Transaction, TransactionType } from './types';
+import type { AppSettings, Category, CategoryConfidence, CategoryRule, SpendingProfile, Transaction, TransactionType } from './types';
 
 export interface RawImportedRow {
   [key: string]: string;
 }
 
-export interface ParsedImportRow {
+export interface ParsedImportRow extends SpendingProfile {
   transactionDate: string;
   statementPeriod: string;
   merchant: string;
@@ -74,6 +74,9 @@ export function parseImportedRows(rows: RawImportedRow[], settings: AppSettings,
       type,
       category: decision?.category ?? provided,
       categoryConfidence: decision?.categoryConfidence,
+      spendingNature: decision?.spendingNature,
+      beneficiary: decision?.beneficiary,
+      ...(decision?.subjectId && { subjectId: decision.subjectId, carCategory: decision.carCategory }),
       source: sourceValue === '同上' ? previousSource : sourceValue,
       sourceUrl: merchantLink.url,
     };
@@ -110,6 +113,9 @@ export function rowsToTransactions(
     statementPeriod: row.statementPeriod,
     category: row.category,
     categoryConfidence: row.categoryConfidence,
+    spendingNature: row.spendingNature,
+    beneficiary: row.beneficiary,
+    ...(row.subjectId && { subjectId: row.subjectId, carCategory: row.carCategory }),
     sourceStatus: 'imported',
     reviewStatus: importedReviewStatus(row, settings),
     importBatchId: batchId,

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
-import { AlertTriangle, ArrowDownToLine, ArrowUpRight, BarChart3, Bell, BookOpen, CalendarClock, ChevronRight, CircleHelp, CreditCard, Database, FileUp, LayoutDashboard, Menu, ReceiptText, RotateCcw, Settings2, ShieldCheck, Tags, WalletCards, X } from 'lucide-react';
+import { AlertTriangle, ArrowDownToLine, ArrowUpRight, BarChart3, Bell, BookOpen, CalendarClock, ChevronRight, CircleHelp, CreditCard, Database, FileUp, Landmark, LayoutDashboard, Menu, ReceiptText, RotateCcw, Settings2, ShieldCheck, Tags, WalletCards, X } from 'lucide-react';
 import type { Card, CoverageStatus, StatementPaymentStatus, Transaction } from '../domain';
 import { coverageLabel, feeLabel, formatCents } from '../domain';
 
@@ -58,31 +58,33 @@ export function CoverageBadge({ status }: { status: CoverageStatus }) {
 }
 
 export const NavIcon = ({ name }: { name: string }) => {
-  const icons = { dashboard: LayoutDashboard, analytics: BarChart3, cards: CreditCard, statements: ReceiptText, ledger: WalletCards, import: Database };
+  const icons = { dashboard: LayoutDashboard, analytics: BarChart3, entities: BookOpen, assets: Landmark, cards: CreditCard, statements: ReceiptText, ledger: WalletCards, import: Database };
   const Icon = icons[name as keyof typeof icons] ?? LayoutDashboard;
   return <Icon size={18} />;
 };
 
 export function AppShell({ children, mode, onModeChange, onResetDemo, syncing }: { children: ReactNode; mode: 'demo' | 'personal'; onModeChange: (mode: 'demo' | 'personal') => void; onResetDemo: () => void; syncing?: boolean }) {
   const links = [
-    { to: '/', label: '消费总览', compact: '消费总览', icon: 'dashboard' },
-    { to: '/analytics', label: '深度消费分析', compact: '深度分析', icon: 'analytics' },
-    { to: '/ledger', label: '消费流水', compact: '消费流水', icon: 'ledger' },
+    { to: '/', label: '财务总览', compact: '总览', icon: 'dashboard' },
+    { to: '/analytics', label: '深度消费分析', compact: '分析', icon: 'analytics' },
+    { to: '/entities', label: '主体账本', compact: '主体', icon: 'entities' },
+    { to: '/assets', label: '资产与净资产', compact: '资产', icon: 'assets' },
+    { to: '/ledger', label: '消费流水', compact: '流水', icon: 'ledger' },
     { to: '/cards', label: '信用卡中心', compact: '信用卡', icon: 'cards' },
     { to: '/import', label: '导入与备份', compact: '导入', icon: 'import' },
   ];
   return <div className="min-h-screen bg-mist text-ink tabular-nums">
     <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur">
-      <div className="mx-auto flex max-w-[1500px] flex-wrap items-center justify-between gap-y-2 px-4 py-2.5 md:px-8 xl:py-4">
+      <div className="mx-auto flex max-w-[1500px] flex-wrap items-center justify-between gap-y-2 px-4 py-2.5 md:px-8 xl:flex-nowrap xl:px-5 xl:py-4">
         <div className="flex items-center gap-2.5">
           <div className="hidden h-9 w-9 place-items-center rounded-xl bg-brand text-white shadow-md shadow-brand/20 sm:grid"><BarChart3 size={20} /></div>
-          <div><div className="text-sm font-black"><span className="hidden sm:inline">消费全景 · </span><span className="text-brand">SpendLens</span></div>
+          <div><div className="text-sm font-black"><span className="hidden sm:inline">财务全景 · </span><span className="text-brand">SpendLens</span></div>
             <div className="hidden items-center gap-1 text-[11px] text-slate-500 sm:flex" title="账本存储于当前浏览器的 IndexedDB，可随时导出 JSON 备份。"><ShieldCheck size={13} className="text-mint" />仅保存在本机</div>
           </div>
         </div>
-        <nav aria-label="主导航" className="order-last grid w-full grid-cols-5 gap-0.5 border-t border-slate-100 pt-2 md:flex md:gap-1 xl:order-none xl:w-auto xl:border-0 xl:pt-0">
+        <nav aria-label="主导航" className="order-last grid w-full grid-cols-7 gap-0.5 border-t border-slate-100 pt-2 md:flex md:justify-between md:gap-1 xl:order-none xl:w-auto xl:border-0 xl:pt-0">
           {links.map(link => <NavLink key={link.to} to={link.to} end={link.to === '/'} aria-label={link.label} className={({ isActive }) => cn(
-            'flex flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] font-bold transition md:flex-row md:gap-1.5 md:px-2.5 md:py-2 md:text-sm xl:px-3',
+            'flex flex-col items-center gap-1 whitespace-nowrap rounded-xl py-1.5 text-[11px] font-bold transition md:flex-row md:px-1 md:py-2 md:text-xs lg:px-2 lg:text-[13px] 2xl:px-3 2xl:text-sm',
             isActive ? 'bg-brand text-white shadow-md shadow-brand/15' : 'text-slate-500 hover:bg-slate-100 hover:text-ink',
           )}><NavIcon name={link.icon} /><span className="md:hidden">{link.compact}</span><span className="hidden md:inline">{link.label}</span></NavLink>)}
         </nav>

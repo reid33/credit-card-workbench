@@ -4,6 +4,6 @@ export default defineConfig({
   test: {
     environment: 'node',
     globals: true,
-    include: ['src/domain/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}'],
   },
 });

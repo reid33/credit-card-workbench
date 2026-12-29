@@ -1,0 +1,238 @@
+import { useMemo, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowUpRight, Landmark, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import {
+  analyzeAssets, ASSET_CATEGORIES, CNY_RATES, formatCents, LIQUIDITY_LEVELS, parseMoneyToCents, RISK_LEVELS,
+  type AssetAnalysis, type AssetItem,
+} from '../domain';
+import { DistributionDonut, Meter, moneyTick, percent, tick } from './analyticsCharts';
+import { Badge, Button, CardSurface, cn, EmptyState, Field, inputClass, Modal, Progress } from './components';
+import { useLedger } from './context';
+
+const dimensions = { category: '类别', riskLevel: '风险', liquidity: '流动性' } as const;
+type Dimension = keyof typeof dimensions;
+const palettes = {
+  category: { cash: '#149d84', securities: '#405cda', wealth: '#8664d8', fixed_income: '#249ed1', other: '#e89a4c' },
+  riskLevel: { low: '#149d84', medium: '#e89a4c', high: '#df6458' },
+  liquidity: { high: '#149d84', medium: '#405cda', low: '#8664d8' },
+};
+const rate = (value: number | null) => value === null ? '无成本基数' : `${value > 0 ? '+' : ''}${percent(value)}`;
+const originalMoney = (cents: number) => formatCents(cents).replace('¥', '');
+
+function AssetHero({ report }: { report: AssetAnalysis }) {
+  return <section className="flex min-w-0 flex-col justify-between rounded-2xl bg-gradient-to-br from-[#101e43] via-[#1c326c] to-[#28569a] p-6 text-white shadow-card sm:p-8">
+    <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-indigo-100">
+      <span className="inline-flex items-center gap-2"><Landmark size={18} />家庭净资产 · CNY</span>
+      <span className="rounded-full bg-white/10 px-3 py-1 text-xs">{report.month} · 实时估值</span>
+    </div>
+    <div className="my-6">
+      <strong className="block break-all text-3xl font-black tracking-tight sm:text-5xl">{formatCents(report.netWorthCents)}</strong>
+      <p className="mt-3 text-xs leading-5 text-indigo-100">总资产 − 已录入信用卡账单待还 · 按余额快照扣减有效还款</p>
+    </div>
+    <dl className="grid gap-4 border-t border-white/20 pt-5 text-xs text-indigo-100 sm:grid-cols-3">
+      <div><dt>总资产</dt><dd className="mt-1 break-all text-xl font-bold text-white">{formatCents(report.totalAssetsCents)}</dd></div>
+      <div><dt><Link to="/cards?tab=statements" className="inline-flex items-center gap-1 hover:underline">信用卡待还负债 <ArrowUpRight size={13} /></Link></dt>
+        <dd className="mt-1 break-all text-xl font-bold text-white">{formatCents(report.totalLiabilitiesCents)}</dd></div>
+      <div><dt>累计浮动盈亏 / 收益率</dt>
+        <dd className={cn('mt-1 break-all font-bold', report.profitCents < 0 ? 'text-rose-200' : 'text-emerald-200')}>
+          <span className="block text-xl">{formatCents(report.profitCents, true)}</span>{rate(report.returnRate)}
+        </dd></div>
+    </dl>
+  </section>;
+}
+
+function AssetHealth({ report }: { report: AssetAnalysis }) {
+  const { reserveMonths, monthlyRigidCents, cashCents, observedMonths, highRiskShare } = report;
+  return <CardSurface className="insight-panel">
+    <h2 className="flex items-center gap-2"><ShieldCheck size={20} className="text-mint" />应急储备金体检</h2>
+    <div className="mb-3 mt-4 flex flex-wrap items-baseline justify-between gap-2">
+      <strong className={cn('text-3xl font-black', reserveMonths !== null && reserveMonths < 3 ? 'text-amber-700' : 'text-emerald-700')}>
+        {reserveMonths === null ? '待评估' : `${reserveMonths.toFixed(1)} 个月`}
+      </strong><span className="text-xs text-slate-500">参考 3–6 个月</span>
+    </div>
+    <Progress value={(reserveMonths ?? 0) / 6 * 100} color={report.shortfallCents ? 'bg-amber-500' : 'bg-mint'} />
+    <p className="mt-3 text-sm font-bold leading-6">{report.reserveAdvice}</p>
+    <p className="insight-caption">高流动性现金 {formatCents(cashCents)} ÷ 月均刚性底线 {formatCents(monthlyRigidCents)}<br />
+      <Link className="font-semibold text-brand hover:underline" to={`/analytics?month=${report.month}&view=six&basis=net`}>近 6 个月有净消费的 {observedMonths} 个月 · 必需 + 长期固定 →</Link></p>
+    <div className="mt-4 rounded-xl bg-slate-50 p-3">
+      <h3>高风险持仓占比 <span className={highRiskShare > 0.5 ? 'text-amber-700' : 'text-brand'}>{percent(highRiskShare)}</span></h3>
+      <p className="insight-caption">{report.riskAdvice}</p>
+    </div>
+  </CardSurface>;
+}
+
+function AllocationPanel({ report }: { report: AssetAnalysis }) {
+  const [dimension, setDimension] = useState<Dimension>('category');
+  const rows = report.allocations[dimension];
+  const palette: Record<string, string> = palettes[dimension];
+  return <CardSurface className="insight-panel">
+    <div className="flex flex-wrap items-center justify-between gap-2"><h2>资产配置</h2>
+      <div className="insight-toggle" role="group" aria-label="配置维度">
+        {(Object.keys(dimensions) as Dimension[]).map(key => <button key={key} aria-pressed={key === dimension} onClick={() => setDimension(key)}>{dimensions[key]}</button>)}
+      </div>
+    </div>
+    <div className="mt-5 grid items-center gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
+      <DistributionDonut<string> key={dimension} rows={rows} palette={palette} />
+      <ul className="space-y-3">
+        {rows.map(row => <li key={row.key} className="text-xs font-semibold">
+          <div className="mb-1 flex flex-wrap items-center gap-1"><i className="insight-dot" style={{ background: palette[row.key] }} />{row.label}
+            <b className="ml-auto">{formatCents(row.amountCents)}</b><span className="w-12 text-right text-slate-500">{percent(row.share)}</span></div>
+          <Meter share={row.share} color={palette[row.key]} />
+        </li>)}
+      </ul>
+    </div>
+  </CardSurface>;
+}
+
+function WorthTrend({ report }: { report: AssetAnalysis }) {
+  const points = report.trend.filter(point => point.netWorthCents !== null);
+  const first = points[0];
+  return <CardSurface className="insight-panel">
+    <div className="flex flex-wrap items-center justify-between gap-2"><h2>近 24 个月净资产趋势</h2>
+      {first.netWorthCents !== null && points.length > 1 && <Badge tone="blue">较 {first.month} {formatCents(report.netWorthCents - first.netWorthCents, true)}</Badge>}
+    </div>
+    <p className="insight-caption">{report.trend[0].month} 至 {report.month} · 本月实时更新，缺少历史快照的月份留空</p>
+    <div className="mt-4 h-64"><ResponsiveContainer width="100%" height="100%">
+      <AreaChart data={report.trend} margin={{ top: 10, right: 18, bottom: 0, left: 0 }}>
+        <defs><linearGradient id="net-worth-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#405cda" stopOpacity={0.28} /><stop offset="100%" stopColor="#405cda" stopOpacity={0.02} /></linearGradient></defs>
+        <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="#e5eaf3" />
+        <XAxis dataKey="month" axisLine={false} tickLine={false} tick={tick} tickMargin={8} minTickGap={20} tickFormatter={(month: string) => month.slice(2).replace('-', '/')} />
+        <YAxis width={65} tick={tick} axisLine={false} tickLine={false} tickFormatter={moneyTick} domain={['auto', 'auto']} allowDecimals={false} />
+        <Tooltip content={({ active, payload }) => {
+          const point: AssetAnalysis['trend'][number] | undefined = payload?.[0]?.payload;
+          return active && point && point.netWorthCents !== null ? <div className="insight-tooltip">
+            <b>{point.month} · 净资产</b><strong>{formatCents(point.netWorthCents)}</strong>
+            总资产 {formatCents(point.totalAssetsCents)}<br />待还 {formatCents(point.totalLiabilitiesCents)}
+          </div> : null;
+        }} />
+        <Area dataKey="netWorthCents" type="monotone" stroke="#405cda" strokeWidth={2.5} fill="url(#net-worth-fill)" isAnimationActive={false} dot={{ r: 2.5, fill: '#fff' }} activeDot={{ r: 4 }} />
+      </AreaChart>
+    </ResponsiveContainer></div>
+  </CardSurface>;
+}
+
+type Editor = { action: 'add'; item?: undefined } | { action: 'edit' | 'value' | 'delete'; item: AssetItem };
+const titles = { add: '新增持仓', edit: '编辑持仓', value: '更新市值', delete: '删除持仓' };
+const currencyLabels = { CNY: 'CNY · 人民币', HKD: 'HKD · 港元', USD: 'USD · 美元' };
+const choices = (labels: Record<string, string>) => Object.entries(labels).map(([key, label]) => <option key={key} value={key}>{label}</option>);
+
+function HoldingDialog({ editor: { action, item }, onClose }: { editor: Editor; onClose: () => void }) {
+  const { data, updateData, notify, repository } = useLedger();
+  const [currency, setCurrency] = useState(item?.currency ?? 'CNY');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const full = action === 'add' || action === 'edit';
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    const form = new FormData(event.currentTarget);
+    const text = (key: string) => String(form.get(key) ?? '').trim();
+    try {
+      const assets = [...(data.assets ?? [])];
+      const index = assets.findIndex(row => row.id === item?.id);
+      if (item && index < 0) throw new Error('该持仓已不存在，请关闭后重试');
+      if (action === 'delete') assets.splice(index, 1);
+      else {
+        const updatedAt = new Date().toISOString();
+        const marketValueCents = parseMoneyToCents(text('value'));
+        const updated: AssetItem = action === 'value' ? { ...assets[index], marketValueCents, updatedAt } : {
+          id: item?.id ?? crypto.randomUUID(), name: text('name'), platform: text('platform'), currency,
+          costCents: parseMoneyToCents(text('cost')), marketValueCents, category: text('category') as AssetItem['category'],
+          riskLevel: text('risk') as AssetItem['riskLevel'], liquidity: text('liquidity') as AssetItem['liquidity'],
+          updatedAt, note: text('note'),
+        };
+        if (!updated.name || !updated.platform) throw new Error('请填写持仓名称和托管平台');
+        if (item) assets[index] = updated;
+        else assets.push(updated);
+      }
+      const next = { ...data, assets };
+      analyzeAssets(next, repository.currentMonth); // Validate original and aggregate amounts before persisting.
+      await updateData(next);
+      notify(`${titles[action]}成功，净资产已更新`);
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存失败，请重试');
+    } finally { setBusy(false); }
+  };
+  return <Modal title={titles[action]} onClose={onClose}>
+    <form onSubmit={submit} className="space-y-4">
+      {!full && item && <p className="break-words rounded-xl bg-slate-50 p-4 text-sm font-bold">{item.name} · {item.platform}<br />当前市值 {item.currency} {originalMoney(item.marketValueCents)}</p>}
+      {action === 'delete' ? <p className="text-sm">确认删除该持仓？本月净资产将重新计算，历史月份保留。</p> : <>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {full && <>
+            <Field label="持仓名称"><input className={inputClass} required name="name" defaultValue={item?.name} /></Field>
+            <Field label="托管平台"><input className={inputClass} required name="platform" defaultValue={item?.platform} /></Field>
+            <Field label="资产类别"><select className={inputClass} name="category" defaultValue={item?.category}>{choices(ASSET_CATEGORIES)}</select></Field>
+            <Field label="原币币种"><select className={inputClass} value={currency} onChange={e => setCurrency(e.target.value as AssetItem['currency'])}>{choices(currencyLabels)}</select></Field>
+            <Field label="风险等级"><select className={inputClass} name="risk" defaultValue={item?.riskLevel}>{choices(RISK_LEVELS)}</select></Field>
+            <Field label="流动性"><select className={inputClass} name="liquidity" defaultValue={item?.liquidity}>{choices(LIQUIDITY_LEVELS)}</select></Field>
+            <Field label={`投入成本（${currency}）`}><input className={inputClass} required name="cost" inputMode="decimal" defaultValue={item ? originalMoney(item.costCents) : ''} /></Field>
+          </>}
+          <Field label={`当前市值（${currency}）`}><input className={inputClass} required name="value" inputMode="decimal" defaultValue={item ? originalMoney(item.marketValueCents) : ''} /></Field>
+        </div>
+        <p className="insight-caption">按原币填写，最多两位小数。固定折算：1 {currency} = {formatCents(CNY_RATES[currency])} 人民币。</p>
+        {full && <Field label="备注（选填）"><textarea name="note" className={inputClass} defaultValue={item?.note} /></Field>}
+      </>}
+      {error && <p role="alert" className="break-all text-sm font-bold text-red-600">{error}</p>}
+      <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>取消</Button>
+        <Button type="submit" disabled={busy} variant={action === 'delete' ? 'danger' : 'primary'}>{action === 'delete' ? '确认删除' : '保存'}</Button>
+      </div>
+    </form>
+  </Modal>;
+}
+
+function Holdings({ report, open }: { report: AssetAnalysis; open: (editor: Editor) => void }) {
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('');
+  const [risk, setRisk] = useState('');
+  const [liquidity, setLiquidity] = useState('');
+  const rows = report.holdings.filter(item => (!category || item.category === category) && (!risk || item.riskLevel === risk)
+    && (!liquidity || item.liquidity === liquidity) && `${item.name} ${item.platform} ${item.currency}`.toLowerCase().includes(query.trim().toLowerCase()));
+  return <CardSurface className="insight-panel">
+    <div className="flex flex-wrap items-baseline justify-between gap-2"><h2>持仓明细 · {rows.length} / {report.holdings.length}</h2>
+      <p className="text-xs font-semibold text-slate-500">筛选市值 {formatCents(rows.reduce((sum, row) => sum + row.valueCnyCents, 0))} · 全部成本 {formatCents(report.totalCostCents)}</p></div>
+    <div className="my-4 grid grid-cols-2 gap-2 md:grid-cols-5">
+      <input type="search" className={cn(inputClass, 'col-span-2')} aria-label="搜索持仓" placeholder="名称、平台或币种" value={query} onChange={e => setQuery(e.target.value)} />
+      <select className={inputClass} aria-label="筛选类别" value={category} onChange={e => setCategory(e.target.value)}><option value="">全部类别</option>{choices(ASSET_CATEGORIES)}</select>
+      <select className={inputClass} aria-label="筛选风险" value={risk} onChange={e => setRisk(e.target.value)}><option value="">全部风险</option>{choices(RISK_LEVELS)}</select>
+      <select className={inputClass} aria-label="筛选流动性" value={liquidity} onChange={e => setLiquidity(e.target.value)}><option value="">全部流动性</option>{choices(LIQUIDITY_LEVELS)}</select>
+      <button className="text-xs font-semibold text-brand md:hidden" onClick={() => { setQuery(''); setCategory(''); setRisk(''); setLiquidity(''); }}>清空筛选</button>
+    </div>
+    {rows.length ? <table className="holding-table w-full text-left text-sm">
+      <thead className="bg-slate-50 text-xs text-slate-500"><tr><th>持仓 / 托管平台</th><th>类别 / 风险与流动性</th><th>成本 / 市值（原币）</th><th>折合市值 / 占比</th><th>浮动盈亏 / 收益率</th><th>更新与管理</th></tr></thead>
+      <tbody className="divide-y divide-slate-100">{rows.map(item => <tr key={item.id} className="hover:bg-slate-50/60">
+        <td><b>{item.name}</b><p className="insight-caption">{item.platform} · {item.currency}</p>{item.note && <p className="insight-caption">{item.note}</p>}</td>
+        <td><Badge tone="blue">{ASSET_CATEGORIES[item.category]}</Badge><p className="insight-caption">{RISK_LEVELS[item.riskLevel]} · {LIQUIDITY_LEVELS[item.liquidity]}</p></td>
+        <td><span className="text-xs text-slate-500">成本 {originalMoney(item.costCents)}</span><p>市值 {originalMoney(item.marketValueCents)}</p></td>
+        <td><b>{formatCents(item.valueCnyCents)}</b><p className="insight-caption">占比 {percent(report.totalAssetsCents ? item.valueCnyCents / report.totalAssetsCents : 0)}</p></td>
+        <td className={item.profitCents < 0 ? 'text-rose-700' : 'text-emerald-700'}><span className="block text-xs lg:hidden">浮动盈亏</span><b>{formatCents(item.profitCents, true)}</b><p className="text-xs">{rate(item.returnRate)}</p></td>
+        <td><p className="mb-1 text-xs text-slate-500">更新于 {item.updatedAt.slice(0, 10)}</p>
+          <div className="flex flex-wrap items-center gap-3 text-xs font-bold">
+            <button className="text-brand" onClick={() => open({ action: 'value', item })}>更新市值</button>
+            <button onClick={() => open({ action: 'edit', item })}>编辑</button>
+            <button className="flex items-center gap-1 text-red-600" onClick={() => open({ action: 'delete', item })}><Trash2 size={13} />删除</button>
+          </div></td>
+      </tr>)}</tbody>
+    </table> : <EmptyState title={report.holdings.length ? '没有匹配的持仓' : '还没有持仓'} detail="调整筛选条件或点击新增持仓，记录存款、证券和理财。" />}
+    <p className="insight-caption">折合市值及盈亏统一按固定参考汇率计算：1 USD = {formatCents(CNY_RATES.USD)}，1 HKD = {formatCents(CNY_RATES.HKD)}。收益率 = 浮动盈亏 ÷ 投入成本。</p>
+  </CardSurface>;
+}
+
+export function AssetsPage() {
+  const { data, repository } = useLedger();
+  const [editor, setEditor] = useState<Editor>();
+  const month = repository.currentMonth;
+  const report = useMemo(() => analyzeAssets(data, month), [data, month]);
+  return <div className="insights">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div><p className="mb-1 text-[11px] font-extrabold uppercase tracking-[.18em] text-brand">Family portfolio</p><h1 className="text-3xl font-black tracking-tight">资产与净资产</h1></div>
+      <Button onClick={() => setEditor({ action: 'add' })}><Plus size={16} />新增持仓</Button>
+    </div>
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(340px,1fr)]"><AssetHero report={report} /><AssetHealth report={report} /></div>
+    <div className="insight-pair"><AllocationPanel report={report} /><WorthTrend report={report} /></div>
+    <Holdings report={report} open={setEditor} />
+    {editor && <HoldingDialog editor={editor} onClose={() => setEditor(undefined)} />}
+  </div>;
+}

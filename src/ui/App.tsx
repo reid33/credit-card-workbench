@@ -7,6 +7,8 @@ import { AppShell, cn } from './components';
 import { CashbackCalculator } from './CashbackCalculator';
 import { LedgerContext } from './context';
 import { AnalyticsPage } from './AnalyticsPage';
+import { AssetsPage } from './AssetsPage';
+import { EntitiesPage } from './EntitiesPage';
 import { CardsPage, DashboardPage, ImportPage, LedgerPage, StatementsPage } from './pages';
 
 function ScrollToTop() {
@@ -57,7 +59,7 @@ function Workspace({ mode, onModeChange }: { mode: StorageMode; onModeChange: (m
 
   const updateData = async (next: LedgerData) => {
     await repository.save(next);
-    setData(next);
+    setData(await repository.load());
   };
   const notify = (message: string, tone: 'success' | 'error' = 'success') => {
     setToast({ message, tone });
@@ -69,6 +71,8 @@ function Workspace({ mode, onModeChange }: { mode: StorageMode; onModeChange: (m
       {!syncing && <Routes>
         <Route path="/" element={<DashboardPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
+        <Route path="/assets" element={<AssetsPage />} />
+        <Route path="/entities" element={<EntitiesPage />} />
         <Route path="/cards" element={<CardCenter />} />
         <Route path="/statements" element={<Navigate replace to="/cards?tab=statements" />} />
         <Route path="/ledger" element={<LedgerPage />} />

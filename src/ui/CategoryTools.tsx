@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { BookOpen, Check, ChevronRight, Plus, Tags, Trash2 } from 'lucide-react';
 import {
-  appendTransactions, CATEGORIES, categoryRules, classifyExpense, confirmCategory, deleteCategoryRule,
+  appendTransactions, BENEFICIARY_LABELS, canBackfill, CATEGORIES, categoryRules, classifyExpense, confirmCategory, deleteCategoryRule,
+  CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingProfile,
   formatCents, matchCategoryRule, needsCategory, parseMoneyToCents, reviewStatusForImport, saveCategoryRule,
-  type Category, type CategoryRule, type LedgerData, type Transaction,
+  type Category, type CategoryRule, type LedgerData, type SpendingProfile, type Transaction,
 } from '../domain';
 import { Badge, Button, cn, Field, inputClass, Modal, StatusBadge } from './components';
 import { useLedger } from './context';
@@ -33,26 +34,53 @@ function useSave() {
 function Backfill({ checked, onChange }: { checked: boolean; onChange: (next: boolean) => void }) {
   return <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-700">
     <input className="h-4 w-4 accent-brand" type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} />
-    同步回溯更新历史同类模糊流水
+    同步回溯同类流水（保留手工指认）
   </label>;
+}
+
+function ProfileFields({ value, onChange, optional = false }: {
+  value: SpendingProfile; onChange: (next: SpendingProfile) => void; optional?: boolean;
+}) {
+  const { data } = useLedger();
+  return <div className="grid grid-cols-2 gap-3">
+    <Field label="消费性质"><select className={inputClass} value={value.spendingNature ?? ''}
+      onChange={e => onChange({ ...value, spendingNature: e.target.value as SpendingProfile['spendingNature'] || undefined })}>
+      {optional && <option value="">自动判断</option>}
+      {Object.entries(NATURE_LABELS).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+    </select></Field>
+    <Field label="人物归属"><select className={inputClass} value={value.beneficiary ?? ''}
+      onChange={e => onChange({ ...value, beneficiary: e.target.value as SpendingProfile['beneficiary'] || undefined })}>
+      {optional && <option value="">自动判断</option>}
+      {Object.entries(BENEFICIARY_LABELS).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+    </select></Field>
+    <Field label="实物主体"><select className={inputClass} value={value.subjectId ?? ''}
+      onChange={e => onChange({ ...value, subjectId: e.target.value, carCategory: e.target.value === 'car' ? 'energy' : undefined })}>
+      <option value="">{optional ? '不指定' : '无实物主体'}</option>
+      {physicalSubjects(data).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+    </select></Field>
+    {value.subjectId === 'car' && <Field label="养车细分"><select className={inputClass} value={value.carCategory ?? 'other'}
+      onChange={e => onChange({ ...value, carCategory: e.target.value as SpendingProfile['carCategory'] })}>
+      {Object.entries(CAR_CATEGORIES).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+    </select></Field>}
+  </div>;
 }
 
 function IdentifyExpense({ row, onSaved }: { row: Transaction; onSaved: () => void }) {
   const { data } = useLedger();
   const { busy, save } = useSave();
   const [category, setCategory] = useState(row.category);
+  const [profile, setProfile] = useState<SpendingProfile>(() => spendingProfile(row, recurringMerchants(data.transactions)));
   const [match, setMatch] = useState<'once' | CategoryRule['matchType']>('exact');
   const [keyword, setKeyword] = useState('');
   const [backfill, setBackfill] = useState(false);
   const pattern = match === 'exact' ? row.merchant : keyword.trim();
   const rules = categoryRules(data);
-  const candidate: CategoryRule = { id: 'preview', category, pattern, matchType: match === 'exact' ? 'exact' : 'keyword', createdAt: '', hitCount: 0 };
+  const candidate: CategoryRule = { id: 'preview', category, ...profile, pattern, matchType: match === 'exact' ? 'exact' : 'keyword', createdAt: '', hitCount: 0 };
   const invalid = match === 'keyword' && !matchCategoryRule(row.merchant, [candidate]);
   const previewRules = [candidate, ...rules];
-  const matches = data.transactions.filter(item => item.id !== row.id && needsCategory(item)
-    && matchCategoryRule(item.merchant, previewRules) === candidate).length;
+  const matches = data.transactions.filter(item => item.id !== row.id && canBackfill(item, candidate, previewRules)).length;
   const submit = () => save(() => confirmCategory(data, row.id, category,
-    match === 'once' ? undefined : { ...newRule(), matchType: match, pattern }, backfill),
+    match === 'once' ? undefined : { ...newRule(), matchType: match, pattern }, backfill, profile),
   `已指认为${category}${match !== 'once' && backfill ? `，同步归类 ${matches} 笔` : ''}`, onSaved);
 
   return <div className="min-w-0 space-y-4">
@@ -64,6 +92,7 @@ function IdentifyExpense({ row, onSaved }: { row: Transaction; onSaved: () => vo
       {CATEGORIES.map(name => <button key={name} aria-pressed={category === name} onClick={() => setCategory(name)}
         className={cn('rounded-xl border px-2 py-2.5 text-sm font-bold transition', category === name ? 'border-brand bg-brand text-white' : 'border-slate-200 text-slate-600 hover:border-brand')}>{name}</button>)}
     </div>
+    <ProfileFields value={profile} onChange={setProfile} />
     <div className="flex flex-wrap gap-3 text-sm font-semibold" role="group" aria-label="学习方式">
       {(['once', 'exact', 'keyword'] as const).map(key => <label key={key} className="flex cursor-pointer items-center gap-1.5">
         <input type="radio" name="learning" checked={match === key} className="accent-brand" onChange={() => setMatch(key)} />
@@ -75,7 +104,7 @@ function IdentifyExpense({ row, onSaved }: { row: Transaction; onSaved: () => vo
     </Field>}
     {match !== 'once' && <div className="space-y-1 rounded-xl bg-slate-50 p-3">
       <Backfill checked={backfill} onChange={setBackfill} />
-      <p className="pl-6 text-xs text-slate-500">另匹配 {matches} 笔待归类消费，保留已指认记录。</p>
+      <p className="pl-6 text-xs text-slate-500">将同步分类、性质、人物与实物主体，另匹配 {matches} 笔消费。</p>
     </div>}
     <Button disabled={busy || invalid} className="w-full" onClick={() => void submit()}><Check size={16} />{match === 'once' ? '确认本笔分类' : '确认分类并学习'}</Button>
   </div>;
@@ -117,6 +146,7 @@ function RuleLibrary({ onClose }: { onClose: () => void }) {
   const [matchType, setMatchType] = useState<CategoryRule['matchType']>('exact');
   const [pattern, setPattern] = useState('');
   const [category, setCategory] = useState<Category>('餐饮');
+  const [profile, setProfile] = useState<SpendingProfile>({});
   const [backfill, setBackfill] = useState(false);
   const rules = categoryRules(data);
   return <Modal title="分类学习规则库" onClose={onClose} wide>
@@ -126,14 +156,19 @@ function RuleLibrary({ onClose }: { onClose: () => void }) {
       <Field label={matchLabels[matchType]}><input className={inputClass} value={pattern} onChange={e => setPattern(e.target.value)} /></Field>
       <Field label="目标分类"><select className={inputClass} value={category} onChange={e => setCategory(e.target.value as Category)}>{CATEGORIES.map(name => <option key={name}>{name}</option>)}</select></Field>
     </div>
+    <div className="mt-3"><ProfileFields optional value={profile} onChange={setProfile} /></div>
     <div className="my-4 flex flex-wrap items-center justify-between gap-3"><Backfill checked={backfill} onChange={setBackfill} />
-      <Button disabled={!pattern.trim() || busy} onClick={() => void save(() => saveCategoryRule(data, { ...newRule(), matchType, category, pattern }, backfill), '规则已保存', () => setPattern(''))}><Plus size={16} />新增规则</Button>
+      <Button disabled={!pattern.trim() || busy} onClick={() => void save(() => saveCategoryRule(data, { ...newRule(), matchType, category, pattern, ...profile }, backfill), '规则已保存', () => setPattern(''))}><Plus size={16} />新增规则</Button>
     </div>
     <div className="divide-y divide-slate-100 border-t border-slate-200">
       {rules.length === 0 && <p className="py-6 text-center text-sm text-slate-500">还没有学习规则</p>}
       {rules.map(rule => <div key={rule.id} className="flex flex-wrap items-center gap-3 py-3 text-sm">
         <Badge tone={rule.matchType === 'exact' ? 'blue' : 'purple'}>{rule.matchType === 'exact' ? '精确' : '关键词'}</Badge>
-        <b className="min-w-24 flex-1 break-all">{rule.pattern}</b><span>{rule.category}</span><span className="text-xs text-slate-500">命中 {rule.hitCount} 次</span>
+        <b className="min-w-24 flex-1 break-all">{rule.pattern}</b><span>{rule.category}</span>
+        {rule.spendingNature && <Badge>{NATURE_LABELS[rule.spendingNature]}</Badge>}
+        {rule.beneficiary && <Badge tone="green">{BENEFICIARY_LABELS[rule.beneficiary]}</Badge>}
+        {rule.subjectId && <Badge tone="purple">{physicalSubjects(data).find(item => item.id === rule.subjectId)?.name} {rule.carCategory && CAR_CATEGORIES[rule.carCategory]}</Badge>}
+        <span className="text-xs text-slate-500">命中 {rule.hitCount} 次</span>
         <Button variant="danger" disabled={busy} aria-label={`删除规则 ${rule.pattern}`} onClick={() => void save(() => deleteCategoryRule(data, rule.id), '规则已删除')}><Trash2 size={15} />删除</Button>
       </div>)}
     </div>
@@ -150,14 +185,19 @@ function ManualExpense({ onClose }: { onClose: () => void }) {
   const [merchant, setMerchant] = useState('');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState<Category | ''>('');
+  const [profile, setProfile] = useState<SpendingProfile>({});
   const decision = classifyExpense(merchant, categoryRules(data));
+  const spendingNature = profile.spendingNature ?? decision.spendingNature;
+  const beneficiary = profile.beneficiary ?? decision.beneficiary;
+  const subjectId = profile.subjectId ?? decision.subjectId;
+  const carCategory = profile.subjectId === undefined ? decision.carCategory : profile.carCategory;
   let cents = 0;
   try { cents = parseMoneyToCents(amount); } catch { /* Incomplete amount while editing. */ }
   const reviewStatus = reviewStatusForImport({ type: 'expense', amountCents: cents }, data.settings);
   const statementPeriod = period || date.slice(0, 7);
   const submit = () => save(() => appendTransactions(data, [{
     id: crypto.randomUUID(), cardId, type: 'expense', merchant: merchant.trim(), amountCents: cents,
-    transactionDate: date, statementPeriod, category: category || decision.category,
+    transactionDate: date, statementPeriod, category: category || decision.category, spendingNature, beneficiary, subjectId: subjectId || undefined, carCategory,
     categoryConfidence: category ? 'confirmed' : decision.categoryConfidence, sourceStatus: 'imported', reviewStatus,
   }]), '消费已添加', onClose);
   return <Modal title="手工新增消费" onClose={onClose}>
@@ -169,9 +209,13 @@ function ManualExpense({ onClose }: { onClose: () => void }) {
       <Field label="消费卡片"><select className={inputClass} value={cardId} onChange={e => setCard(e.target.value)}>{cards.map(card => <option key={card.id} value={card.id}>{card.cardName} · {card.last4}</option>)}</select></Field>
       <Field label="消费分类"><select className={inputClass} value={category} onChange={e => setCategory(e.target.value as Category | '')}><option value="">自动识别 · {decision.category}</option>{CATEGORIES.map(name => <option key={name}>{name}</option>)}</select></Field>
     </div>
+    <div className="mt-4"><ProfileFields optional value={profile} onChange={setProfile} /></div>
     <div className="my-4 flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600">
       {!cards.length && '请先在信用卡中心新增卡片。'}
       {merchant.trim() && <Badge tone="blue">{category ? '手工指定' : decision.categoryConfidence === 'learned' ? '已按学习规则归类' : decision.categoryConfidence === 'uncertain' ? '模糊消费待归类' : '自动识别'} · {category || decision.category}</Badge>}
+      {spendingNature && <Badge>{NATURE_LABELS[spendingNature]}</Badge>}
+      {beneficiary && <Badge tone="green">{BENEFICIARY_LABELS[beneficiary]}</Badge>}
+      {subjectId && <Badge tone="purple">{physicalSubjects(data).find(item => item.id === subjectId)?.name} {carCategory && CAR_CATEGORIES[carCategory]}</Badge>}
       {cents > 0 && <StatusBadge status={reviewStatus} />}
     </div>
     <Button className="w-full" disabled={busy || !cardId || !date || !statementPeriod || !merchant.trim() || !Number.isSafeInteger(cents) || cents <= 0} onClick={() => void submit()}>保存消费</Button>

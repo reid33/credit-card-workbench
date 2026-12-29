@@ -37,7 +37,7 @@ export function Modal({ title, onClose, children, wide = false }: { title: strin
   }, []);
   return <div
     data-private={hidden}
-    className="modal-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm"
+    className="modal-backdrop-enter fixed inset-0 z-[60] flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm"
   >
     <div
       ref={panel}

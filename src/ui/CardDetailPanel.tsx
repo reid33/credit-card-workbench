@@ -147,7 +147,7 @@ export function CardTransactionsModal({
   const remaining = Math.max(0, filtered.length - shown.length);
 
   return (
-    <Modal title={`${card.bankName} · ${card.cardName}（•••• ${card.last4}）`} onClose={onClose}>
+    <Modal wide title={`${card.bankName} · ${card.cardName}（•••• ${card.last4}）`} onClose={onClose}>
       <div className="space-y-4">
         {/* 单卡核心参数条 */}
         <div className="grid grid-cols-2 gap-2.5 rounded-xl bg-slate-50 p-3 text-xs sm:grid-cols-4">
@@ -317,7 +317,7 @@ export function BatchCardEditorModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Modal title="批量补全信用卡资料（额度 / 账单日 / 还款日 / 年费）" onClose={onClose}>
+    <Modal wide title="批量补全信用卡资料（额度 / 账单日 / 还款日 / 年费）" onClose={onClose}>
       <div className="space-y-4">
         <p className="text-xs text-slate-500">
           一次填完所有卡片的真实额度、账单日、还款日与年费月份，保存后首页还款看板与年费预警立即按紧急度红/橙/蓝自动排序提醒。

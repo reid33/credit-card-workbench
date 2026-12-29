@@ -1,6 +1,7 @@
 import { isOverReviewThreshold } from './calculations';
+import { classifyExpense } from './categoryLearner';
 import { parseMoneyToCents } from './money';
-import type { AppSettings, Category, Transaction, TransactionType } from './types';
+import type { AppSettings, Category, CategoryConfidence, CategoryRule, Transaction, TransactionType } from './types';
 
 export interface RawImportedRow {
   [key: string]: string;
@@ -13,6 +14,7 @@ export interface ParsedImportRow {
   amountCents: number;
   type: TransactionType;
   category: Category;
+  categoryConfidence?: CategoryConfidence;
   source: string;
   sourceUrl?: string;
 }
@@ -36,7 +38,7 @@ function linkText(value: string): { text: string; url?: string } {
   return match ? { text: match[1], url: match[2] } : { text: value };
 }
 
-export function parseImportedRows(rows: RawImportedRow[], settings: AppSettings, source = 'paste'): ParsedImportRow[] {
+export function parseImportedRows(rows: RawImportedRow[], settings: AppSettings, source = 'paste', rules: CategoryRule[] = []): ParsedImportRow[] {
   let previousPeriod = '';
   let previousSource = '';
   return rows.filter((row) => Object.values(row).some(Boolean)).map((row) => {
@@ -61,14 +63,17 @@ export function parseImportedRows(rows: RawImportedRow[], settings: AppSettings,
       ? Number(amountText)
       : parseMoneyToCents(amountText);
     const rawCategory = readValue(row, ['分类', '类别', 'category']);
-    const category = categoryValues.includes(rawCategory as Category) ? rawCategory as Category : '其他';
+    const provided = categoryValues.includes(rawCategory as Category) ? rawCategory as Category : '其他';
+    const merchant = merchantLink.text || '未命名商户';
+    const decision = type === 'expense' ? classifyExpense(merchant, rules, provided) : undefined;
     return {
       transactionDate: date,
       statementPeriod: (periodValue === '同上' ? previousPeriod : periodValue || date.slice(0, 7)).slice(0, 7),
-      merchant: merchantLink.text || '未命名商户',
+      merchant,
       amountCents: Math.abs(amountCents),
       type,
-      category,
+      category: decision?.category ?? provided,
+      categoryConfidence: decision?.categoryConfidence,
       source: sourceValue === '同上' ? previousSource : sourceValue,
       sourceUrl: merchantLink.url,
     };
@@ -104,6 +109,7 @@ export function rowsToTransactions(
     transactionDate: row.transactionDate,
     statementPeriod: row.statementPeriod,
     category: row.category,
+    categoryConfidence: row.categoryConfidence,
     sourceStatus: 'imported',
     reviewStatus: importedReviewStatus(row, settings),
     importBatchId: batchId,

@@ -19,6 +19,15 @@ export type Category =
   | '家庭人情'
   | '其他';
 export type SourceStatus = 'imported' | 'statement_checked';
+export type CategoryConfidence = 'uncertain' | 'confirmed' | 'learned' | 'inferred';
+export interface CategoryRule {
+  id: string;
+  pattern: string;
+  matchType: 'exact' | 'keyword';
+  category: Category;
+  createdAt: string;
+  hitCount: number;
+}
 export type ReviewStatus = 'auto_pass' | 'pending' | 'confirmed' | 'flagged';
 export type FeeStatus = 'discovered' | 'pending_check' | 'resolved' | 'refunded';
 export type CoverageStatus = 'missing' | 'summary_only' | 'partial_details' | 'complete_details';
@@ -61,6 +70,7 @@ export interface Transaction {
   transactionDate: string;
   statementPeriod: string;
   category: Category;
+  categoryConfidence?: CategoryConfidence;
   sourceStatus: SourceStatus;
   reviewStatus: ReviewStatus;
   feeStatus?: FeeStatus;
@@ -126,6 +136,7 @@ export interface LedgerData {
   repayments: RepaymentRecord[];
   importBatches: ImportBatch[];
   merchantRules: Record<string, Category>;
+  categoryRules?: CategoryRule[];
   settings: AppSettings;
   updatedAt: string;
 }

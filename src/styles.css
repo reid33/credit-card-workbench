@@ -15,3 +15,22 @@ body { margin: 0; min-width: 320px; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 ::selection { background: rgba(54, 85, 216, .18); }
+
+.ledger-table :is(th, td) { padding: 12px clamp(8px, 1.25vw, 20px); overflow-wrap: anywhere; }
+.ledger-table td:nth-child(2) { width: 30%; }
+.ledger-table td:last-child button { padding: 6px 9px; font-size: 12px; white-space: nowrap; }
+@media (min-width: 800px) {
+  .ledger-table :is(th, td):not(:nth-child(2)) { white-space: nowrap; }
+  .ledger-table td:last-child { min-width: 155px; }
+}
+@media (max-width: 799px) {
+  .ledger-table, .ledger-table tbody { display: block; }
+  .ledger-table thead { display: none; }
+  .ledger-table tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 16px; }
+  .ledger-table td { padding: 0; }
+  .ledger-table td:nth-child(2) { grid-area: 1 / 1; width: auto; }
+  .ledger-table td:nth-child(3) { grid-area: 1 / 2; text-align: right; }
+  .ledger-table td:nth-child(4) { grid-area: 3 / 1; }
+  .ledger-table td:nth-child(5) { text-align: right; }
+  .ledger-table td:last-child { align-self: center; }
+}

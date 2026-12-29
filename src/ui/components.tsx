@@ -58,20 +58,52 @@ export function CoverageBadge({ status }: { status: CoverageStatus }) {
 }
 
 export const NavIcon = ({ name }: { name: string }) => {
-  const icons = { dashboard: LayoutDashboard, cards: CreditCard, statements: ReceiptText, ledger: WalletCards, import: Database };
+  const icons = { dashboard: LayoutDashboard, analytics: BarChart3, cards: CreditCard, statements: ReceiptText, ledger: WalletCards, import: Database };
   const Icon = icons[name as keyof typeof icons] ?? LayoutDashboard;
   return <Icon size={18} />;
 };
 
 export function AppShell({ children, mode, onModeChange, onResetDemo, syncing }: { children: ReactNode; mode: 'demo' | 'personal'; onModeChange: (mode: 'demo' | 'personal') => void; onResetDemo: () => void; syncing?: boolean }) {
   const links = [
-    { to: '/', label: '总览驾驶舱', icon: 'dashboard' },
-    { to: '/cards', label: '卡片与年费', icon: 'cards' },
-    { to: '/statements', label: '账单与还款', icon: 'statements' },
-    { to: '/ledger', label: '消费流水核实', icon: 'ledger' },
-    { to: '/import', label: '导入与备份', icon: 'import' },
+    { to: '/', label: '消费总览', compact: '消费总览', icon: 'dashboard' },
+    { to: '/analytics', label: '深度消费分析', compact: '深度分析', icon: 'analytics' },
+    { to: '/ledger', label: '消费流水', compact: '消费流水', icon: 'ledger' },
+    { to: '/cards', label: '信用卡中心', compact: '信用卡', icon: 'cards' },
+    { to: '/import', label: '导入与备份', compact: '导入', icon: 'import' },
   ];
-  return <div className="min-h-screen bg-mist text-ink"><aside className="fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-slate-200/80 bg-white px-4 py-6 lg:block"><div className="mb-9 flex items-center gap-3 px-3"><div className="grid h-10 w-10 place-items-center rounded-2xl bg-brand text-white shadow-lg shadow-brand/20"><CreditCard size={21} /></div><div><div className="font-black tracking-tight">卡片账本</div><div className="text-[10px] font-bold uppercase tracking-widest text-slate-400">workbench v1</div></div></div><nav className="space-y-1">{links.map((link) => <NavLink key={link.to} to={link.to} end={link.to === '/'} className={({ isActive }) => cn('flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold transition', isActive ? 'bg-brand text-white shadow-md shadow-brand/15' : 'text-slate-500 hover:bg-slate-100 hover:text-ink')}><NavIcon name={link.icon} />{link.label}</NavLink>)}</nav><div className="absolute bottom-6 left-4 right-4 rounded-2xl bg-slate-50 p-4"><div className="mb-2 flex items-center gap-2 text-xs font-bold text-slate-500"><ShieldCheck size={15} className="text-mint" />本地优先 · 数据不出浏览器</div><p className="text-xs leading-5 text-slate-400">账本存储于当前浏览器的 IndexedDB，可随时导出 JSON 备份。</p></div></aside><div className="lg:pl-64"><header className="sticky top-0 z-20 flex min-h-[72px] flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 py-3 backdrop-blur md:px-8"><div className="flex items-center gap-3"><div className="grid h-9 w-9 place-items-center rounded-xl bg-brand text-white lg:hidden"><CreditCard size={18} /></div><div><div className="text-sm font-extrabold text-ink">个人信用卡工作台</div><div className="hidden text-xs text-slate-400 sm:block">把每一笔消费放在适合你的节奏里</div></div></div><div className="flex items-center gap-2"><div className="flex rounded-xl bg-slate-100 p-1"><button onClick={() => onModeChange('demo')} className={cn('rounded-lg px-3 py-1.5 text-xs font-bold transition', mode === 'demo' ? 'bg-white text-brand shadow-sm' : 'text-slate-500')}>演示模式</button><button onClick={() => onModeChange('personal')} className={cn('rounded-lg px-3 py-1.5 text-xs font-bold transition', mode === 'personal' ? 'bg-white text-brand shadow-sm' : 'text-slate-500')}>个人模式</button></div>{mode === 'demo' && <Button variant="ghost" className="hidden px-2 sm:inline-flex" onClick={onResetDemo} title="重置演示数据"><RotateCcw size={16} /></Button>}<NavLink to="/import" className="grid h-9 w-9 place-items-center rounded-xl text-slate-500 hover:bg-slate-100" title="设置"><Settings2 size={17} /></NavLink><div className="hidden h-8 w-px bg-slate-200 sm:block" /><div className="grid h-9 w-9 place-items-center rounded-xl bg-amber-50 text-amber-600"><Bell size={17} /></div></div><nav className="order-last flex w-full gap-1 overflow-x-auto border-t border-slate-100 pt-2 lg:hidden">{links.map((link) => <NavLink key={link.to} to={link.to} end={link.to === '/'} className={({ isActive }) => cn('flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold', isActive ? 'bg-brand text-white' : 'text-slate-500 hover:bg-slate-100')}><NavIcon name={link.icon} />{link.label}</NavLink>)}</nav></header><main className="mx-auto max-w-[1600px] px-4 py-6 md:px-8 md:py-8">{syncing && <div className="mb-4 rounded-xl bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700">正在读取本地账本…</div>}{children}</main></div></div>;
+  return <div className="min-h-screen bg-mist text-ink tabular-nums">
+    <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur">
+      <div className="mx-auto flex max-w-[1500px] flex-wrap items-center justify-between gap-y-2 px-4 py-2.5 md:px-8 xl:py-4">
+        <div className="flex items-center gap-2.5">
+          <div className="hidden h-9 w-9 place-items-center rounded-xl bg-brand text-white shadow-md shadow-brand/20 sm:grid"><BarChart3 size={20} /></div>
+          <div><div className="text-sm font-black"><span className="hidden sm:inline">消费全景 · </span><span className="text-brand">SpendLens</span></div>
+            <div className="hidden items-center gap-1 text-[11px] text-slate-500 sm:flex" title="账本存储于当前浏览器的 IndexedDB，可随时导出 JSON 备份。"><ShieldCheck size={13} className="text-mint" />仅保存在本机</div>
+          </div>
+        </div>
+        <nav aria-label="主导航" className="order-last grid w-full grid-cols-5 gap-0.5 border-t border-slate-100 pt-2 md:flex md:gap-1 xl:order-none xl:w-auto xl:border-0 xl:pt-0">
+          {links.map(link => <NavLink key={link.to} to={link.to} end={link.to === '/'} aria-label={link.label} className={({ isActive }) => cn(
+            'flex flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] font-bold transition md:flex-row md:gap-1.5 md:px-2.5 md:py-2 md:text-sm xl:px-3',
+            isActive ? 'bg-brand text-white shadow-md shadow-brand/15' : 'text-slate-500 hover:bg-slate-100 hover:text-ink',
+          )}><NavIcon name={link.icon} /><span className="md:hidden">{link.compact}</span><span className="hidden md:inline">{link.label}</span></NavLink>)}
+        </nav>
+        <div className="flex items-center gap-1 sm:gap-2">
+          <div className="flex rounded-xl bg-slate-100 p-1">
+            {(['demo', 'personal'] as const).map(value => <button key={value} onClick={() => onModeChange(value)} aria-pressed={mode === value}
+              className={cn('rounded-lg px-2 py-1.5 text-xs font-bold transition sm:px-3', mode === value ? 'bg-white text-brand shadow-sm' : 'text-slate-500')}>
+              {value === 'demo' ? '演示模式' : '个人模式'}
+            </button>)}
+          </div>
+          {mode === 'demo' && <button className="rounded-xl p-2 text-slate-500 hover:bg-slate-100" onClick={onResetDemo} disabled={syncing} title="重置演示数据"><RotateCcw size={16} /></button>}
+          <NavLink to="/import" className="hidden rounded-xl p-2 text-slate-500 hover:bg-slate-100 sm:block" title="设置"><Settings2 size={17} /></NavLink>
+          <NavLink to="/ledger?review=pending" className="rounded-xl bg-amber-50 p-2 text-amber-600 hover:bg-amber-100" title="待核实交易"><Bell size={17} /></NavLink>
+        </div>
+      </div>
+    </header>
+    <main className="mx-auto max-w-[1500px] px-4 py-5 md:px-8 md:py-7">
+      {syncing && <div className="mb-4 rounded-xl bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700">正在读取本地账本…</div>}
+      {children}
+    </main>
+  </div>;
 }
 
 export function KpiCard({ title, value, detail, icon: Icon, tone = 'blue', onClick }: { title: string; value: string; detail: string; icon: typeof ArrowUpRight; tone?: 'blue' | 'green' | 'amber' | 'red'; onClick?: () => void }) {

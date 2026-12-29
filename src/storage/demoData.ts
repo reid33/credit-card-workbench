@@ -125,9 +125,14 @@ const ambiguousExpenses: Transaction[] = ([
 // Separate deterministic fixtures keep the original spending and refund cases intact.
 function specialExpenses(): Transaction[] {
   const rows: Transaction[] = [];
+  const usedIds = new Set<string>();
   function add(date: string, merchant: string, cents: number, category: Category, extra: Partial<Transaction>) {
     const period = date.slice(0, 7);
-    rows.push({ id: `special-${date}`, cardId: 'card-morning', type: 'expense', merchant, amountCents: cents,
+    let id = `special-${date}`;
+    let seq = 2;
+    while (usedIds.has(id)) id = `special-${date}-${seq++}`;
+    usedIds.add(id);
+    rows.push({ id, cardId: 'card-morning', type: 'expense', merchant, amountCents: cents,
       transactionDate: date, statementPeriod: period, sourceStatus: 'statement_checked', reviewStatus: 'confirmed',
       categoryConfidence: 'confirmed', category, spendingNature: 'occasional', beneficiary: 'family', ...extra });
   }
@@ -145,7 +150,23 @@ function specialExpenses(): Transaction[] {
     if (number === 12) car('11', '自助洗车站', 3500, 'other');
     if (number % 4 === 0) add(`${month}-13`, number === 8 ? '节日礼品店' : '聚会餐厅', 38600 + index * 1140,
       number === 8 ? '家庭人情' : '餐饮', { beneficiary: 'social' });
+    // Richer monthly persona spending across child, spouse, elder, self, and social (2025-01 to 2026-11)
+    if (month !== DEMO_MONTH) {
+      if (number % 2 === 1) {
+        add(`${month}-09`, '启蒙绘本与教具馆', 24800 + (index % 5) * 4200, '医疗教育', { cardId: 'card-north', beneficiary: 'child', spendingNature: 'essential' });
+        add(`${month}-19`, '暖阳康养体检药房', 31200 + (index % 4) * 5500, '医疗教育', { cardId: 'card-grove', beneficiary: 'elder', spendingNature: 'essential' });
+      } else {
+        add(`${month}-17`, '初雪风尚服饰馆', 42600 + (index % 5) * 6800, '购物', { cardId: 'card-morning', beneficiary: 'spouse', spendingNature: 'occasional' });
+        add(`${month}-21`, '跃动健身运动馆', 19800 + (index % 3) * 3500, '其他', { cardId: 'card-lake', beneficiary: 'self', spendingNature: 'recurring' });
+      }
+      if (number % 3 === 1) {
+        add(`${month}-25`, '知味商务茶叙', 46800 + (index % 4) * 7200, '餐饮', { cardId: 'card-sea', beneficiary: 'social', spendingNature: 'occasional' });
+      }
+    }
   }
+  // Additional December 2026 major expenses (> ¥1,000) while keeping December credit spending within statement debt + repayments
+  add('2026-12-10', '星耀少儿英语课', 118000, '医疗教育', { cardId: 'card-north', beneficiary: 'child', spendingNature: 'recurring' });
+  add('2026-12-14', '康宁长辈年度体检', 106000, '医疗教育', { cardId: 'card-grove', beneficiary: 'elder', spendingNature: 'essential' });
   add('2026-11-16', '差旅住宿服务', 138000, '住宿旅行', { isWorkAdvance: true, workReimbursementStatus: 'reimbursed' });
   add('2026-12-07', '办公用品采购', 86500, '购物', { isWorkAdvance: true, workReimbursementStatus: 'submitted' });
   return rows;

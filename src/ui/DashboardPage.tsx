@@ -348,7 +348,7 @@ export function DashboardPage() {
               {majorExpenses.map(tx => (
                 <li key={tx.id}>
                   <Link
-                    to={`/ledger?tx=${encodeURIComponent(tx.id)}`}
+                    to={`/ledger?transaction=${encodeURIComponent(tx.id)}`}
                     className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E9EF] bg-[#FAFBFC] px-3.5 py-2.5 transition hover:border-[#2157A5]/40 hover:bg-white"
                   >
                     <div className="min-w-0">

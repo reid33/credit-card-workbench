@@ -20,8 +20,8 @@ import { EntitiesPage } from './EntitiesPage';
 import { CardsPage, ImportPage, LedgerPage, StatementsPage } from './pages';
 
 function ScrollToTop() {
-  const { pathname, search } = useLocation();
-  useLayoutEffect(() => { window.scrollTo(0, 0); }, [pathname, search]);
+  const { pathname } = useLocation();
+  useLayoutEffect(() => { window.scrollTo(0, 0); }, [pathname]);
   return null;
 }
 

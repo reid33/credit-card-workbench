@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import { AlertTriangle, ArrowDownToLine, ArrowUpRight, BarChart3, Bell, BookOpen, CalendarClock, ChevronRight, CircleHelp, CreditCard, Database, FileUp, Landmark, LayoutDashboard, Menu, ReceiptText, RotateCcw, Settings2, ShieldCheck, Tags, WalletCards, X } from 'lucide-react';
+import { AlertTriangle, ArrowDownToLine, ArrowUpRight, BarChart3, BookOpen, CalendarClock, ChevronRight, CircleHelp, CreditCard, Database, FileUp, Landmark, LayoutDashboard, Menu, ReceiptText, RotateCcw, Settings2, ShieldCheck, Tags, WalletCards, X } from 'lucide-react';
 import type { Card, CoverageStatus, StatementPaymentStatus, Transaction } from '../domain';
 import { coverageLabel, feeLabel, formatCents } from '../domain';
 
@@ -63,7 +63,7 @@ export const NavIcon = ({ name }: { name: string }) => {
   return <Icon size={18} />;
 };
 
-export function AppShell({ children, mode, onModeChange, onResetDemo, syncing }: { children: ReactNode; mode: 'demo' | 'personal'; onModeChange: (mode: 'demo' | 'personal') => void; onResetDemo: () => void; syncing?: boolean }) {
+export function AppShell({ children, notifications, mode, onModeChange, onResetDemo, syncing }: { children: ReactNode; notifications?: ReactNode; mode: 'demo' | 'personal'; onModeChange: (mode: 'demo' | 'personal') => void; onResetDemo: () => void; syncing?: boolean }) {
   const { pathname } = useLocation();
   const links = [
     { to: '/', label: '财务总览', compact: '总览', icon: 'dashboard' },
@@ -98,7 +98,7 @@ export function AppShell({ children, mode, onModeChange, onResetDemo, syncing }:
           </div>
           {mode === 'demo' && <button className="rounded-xl p-2 text-slate-500 hover:bg-slate-100" onClick={onResetDemo} disabled={syncing} title="重置演示数据"><RotateCcw size={16} /></button>}
           <NavLink to="/import" className="hidden rounded-xl p-2 text-slate-500 hover:bg-slate-100 sm:block" title="设置"><Settings2 size={17} /></NavLink>
-          <NavLink to="/ledger?review=pending" className="rounded-xl bg-amber-50 p-2 text-amber-600 hover:bg-amber-100" title="待核实交易"><Bell size={17} /></NavLink>
+          {notifications}
         </div>
       </div>
     </header>

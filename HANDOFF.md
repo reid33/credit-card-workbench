@@ -1,5 +1,28 @@
 # 财务全景 · SpendLens 交接记录
 
+## 精雕细琢第 1 轮：统一待办、信用卡收益与财富变化
+
+### 已完成
+
+- 总览、顶栏通知、信用卡中心共用按优先级和期限排序的待办。演示日固定为 2026-12-29，初始 20 项，P0 包括两张逾期账单与晨光备用卡 ¥0.50 差额。补录有欠款的过期账单后，缺失提醒会变成逾期提醒。刷免节点按年费月月初预警，可从待办更新进度。
+- `/#/cards?tab=rewards` 管理 3 个虚构积分池、6 项虚构权益。积分不入家庭净资产；兑换按整步扣分，实际金额单独记录；使用权益按当日认可价值记一次节省。`?tab=value` 汇总实际回赠、兑换、节省和扣回后的费用，当前潜在价值和管理负担独列。
+- `?tab=cashback` 展示六种场景和单笔推荐。卡片规则与额度可编辑，个人卡需先设置规则。单笔按首个关联池的新增整步积分计价，原有余额不重复计收益。记账带入推荐卡、人民币金额与场景，沿用正常核实流程。
+- `/#/assets` 显示本月归因与投资政策。只将上月有同币种、同成本基线的非现金持仓市值差计为估值变动。无法核实部分列「待解释变动」，缺上月快照留空。配置以基点保存，合计必须为 100%。
+- 备份升级至 `schemaVersion: 3`，v1 生成分录，v2 保留有效分录；旧库新增集合缺省为空，不植入样本。恢复原样保存已校验快照，日常编辑才更新本月快照。备份预览含积分池、权益、实际收益、投资目标计数。
+
+### 改动文件
+
+- `src/domain/`：新增 `tasks.ts`、`points.ts`、`benefits.ts`、`recommendation.ts`、`cardValue.ts`、`wealthPolicy.ts` 及六份同名 `.test.ts`；更新 `types.ts`、`index.ts`、`assets.ts`、`calculations.ts`、`cashback.ts`、`accounts.test.ts`。
+- `src/storage/`：`demoData.ts`、`indexedDbRepository.ts`、`indexedDbRepository.test.ts`、`repository.ts`。
+- `src/ui/`：`App.tsx`、`context.tsx`、`components.tsx`、`pages.tsx`、`TaskCenter.tsx`、`CardEntry.tsx`、`CardFollowUp.tsx`、`CardRewards.tsx`、`CashbackCalculator.tsx`、`CategoryTools.tsx`、`AssetsPage.tsx`、`CardCenter.test.tsx`。根目录 `README.md`、`HANDOFF.md`。
+
+### 验证与下一步
+
+- 按顺序通过 `npm test`（24 个文件，原有 93 项保留，新增 29 项，合计 122 通过、0 失败）、`npx tsc --noEmit`（0 错误）、`npm run build`（2052 个模块，0 错误）。原备份测试更新了导出版本与未知版本断言。`git diff --check` 通过。
+- 自动化使用内存存储与模拟 DOM。宿主机复验顶栏通知、窄屏子标签和表格、实际 IndexedDB 刷新及备份恢复。已有演示库若想查看新样本，先备份再重置演示数据；重置会替换原演示库修改。
+
+---
+
 ## 第四阶段：银行分账户、业务单据、口语记账与独立稽核
 
 ### 已完成

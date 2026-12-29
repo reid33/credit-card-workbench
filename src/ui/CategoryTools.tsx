@@ -175,16 +175,18 @@ function RuleLibrary({ onClose }: { onClose: () => void }) {
   </Modal>;
 }
 
-function ManualExpense({ onClose }: { onClose: () => void }) {
+export function ManualExpense({ onClose, initial }: { onClose: () => void; initial?: {
+  cardId: string; date: string; amountCents: number; scene: string; category: Category; note: string;
+} }) {
   const { data } = useLedger();
   const { save, busy } = useSave();
   const cards = spendingAccounts(data).filter(card => card.status === 'active');
-  const [cardId, setCard] = useState(cards[0]?.id ?? '');
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [cardId, setCard] = useState(initial?.cardId ?? cards[0]?.id ?? '');
+  const [date, setDate] = useState(initial?.date ?? new Date().toISOString().slice(0, 10));
   const [period, setPeriod] = useState('');
-  const [merchant, setMerchant] = useState('');
-  const [amount, setAmount] = useState('');
-  const [category, setCategory] = useState<Category | ''>('');
+  const [merchant, setMerchant] = useState(initial?.scene ?? '');
+  const [amount, setAmount] = useState(initial ? String(initial.amountCents / 100) : '');
+  const [category, setCategory] = useState<Category | ''>(initial?.category ?? '');
   const [profile, setProfile] = useState<SpendingProfile>({});
   const decision = classifyExpense(merchant, categoryRules(data));
   const spendingNature = profile.spendingNature ?? decision.spendingNature;
@@ -194,13 +196,16 @@ function ManualExpense({ onClose }: { onClose: () => void }) {
   let cents = 0;
   try { cents = parseMoneyToCents(amount); } catch { /* Incomplete amount while editing. */ }
   const reviewStatus = reviewStatusForImport({ type: 'expense', amountCents: cents }, data.settings);
-  const statementPeriod = period || date.slice(0, 7);
+  const billingDay = data.cards.find(card => card.id === cardId)?.billingDay;
+  const nextPeriod = initial && billingDay && Number(date.slice(8)) > billingDay;
+  const statementPeriod = period || (nextPeriod ? new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)), 1)).toISOString().slice(0, 7) : date.slice(0, 7));
   const submit = () => save(() => appendTransactions(data, [{
-    id: crypto.randomUUID(), cardId, type: 'expense', merchant: merchant.trim(), amountCents: cents,
+    id: crypto.randomUUID(), cardId, type: 'expense', merchant: merchant.trim(), amountCents: cents, note: initial?.note,
     transactionDate: date, statementPeriod, category: category || decision.category, spendingNature, beneficiary, subjectId: subjectId || undefined, carCategory,
     categoryConfidence: category ? 'confirmed' : decision.categoryConfidence, sourceStatus: 'imported', reviewStatus,
   }]), '消费已添加', onClose);
   return <Modal title="手工新增消费" onClose={onClose}>
+    {initial && <p className="mb-3 text-xs text-slate-500">{initial.note} · 按折合人民币记账，预计回赠不计入实际收益。</p>}
     <div className="grid gap-4 sm:grid-cols-2">
       <Field label="商户名称"><input className={inputClass} value={merchant} onChange={e => setMerchant(e.target.value)} /></Field>
       <Field label="金额（元）"><input className={inputClass} value={amount} type="number" step="0.01" min="0.01" onChange={e => setAmount(e.target.value)} /></Field>

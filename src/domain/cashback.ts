@@ -2,7 +2,7 @@ export type PaymentChannel = '云闪付' | 'Apple Pay' | '微信' | '支付宝';
 export interface Purchase {
   amountCents: number;
   currency: 'RMB' | 'HKD';
-  channel: PaymentChannel;
+  channel: PaymentChannel | '扫码支付' | '电子钱包' | '感应支付' | '直接刷卡';
   rmbPerHkd?: number;
 }
 
@@ -19,10 +19,11 @@ export interface CashbackCard {
   baseBps: number;
   world?: Bonus;
   mobile?: Bonus;
+  walletFeeBps?: number;
 }
 
 export const PULSE_CLASSIC = {
-  name: '汇丰 Pulse 银联双币钻石卡', baseBps: 40,
+  name: '星海双币卡（模拟）', baseBps: 40,
   world: { rateBps: 200, capKind: 'spend', limitCents: 10000000, usedCents: 0 },
   mobile: { rateBps: 200, capKind: 'spend', limitCents: 8000000, usedCents: 0 },
 } satisfies CashbackCard;
@@ -42,7 +43,7 @@ function scale(cents: number, numerator: number, denominator: number) {
   return check(Number((BigInt(cents) * BigInt(numerator) + divisor / 2n) / divisor));
 }
 
-function reward(cents: number, bps: number) {
+export function reward(cents: number, bps: number) {
   return scale(cents, check(bps, 10000), 10000);
 }
 
@@ -69,7 +70,8 @@ export function calculateCashback(purchase: Purchase, card: CashbackCard = PULSE
   const toRmb = (cents: number) => scale(cents, fx, 1000000);
   const amountHkdCents = currency === 'HKD' ? amountCents : scale(amountCents, 1000000, fx);
   const amountRmbCents = currency === 'RMB' ? amountCents : toRmb(amountCents);
-  const feeBps = (channel === '微信' || channel === '支付宝') && amountRmbCents > 20000 ? 300 : 0;
+  const wallet = channel === '微信' || channel === '支付宝' || channel === '扫码支付' || channel === '电子钱包';
+  const feeBps = wallet && amountRmbCents > 20000 ? card.walletFeeBps ?? 300 : 0;
   const feeRmbCents = reward(amountRmbCents, feeBps);
   const baseHkdCents = reward(amountHkdCents, card.baseBps);
   const world = card.world && calculateBonus(amountHkdCents, card.world);

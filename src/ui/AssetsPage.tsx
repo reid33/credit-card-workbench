@@ -4,7 +4,8 @@ import { ArrowUpRight, Landmark, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   analyzeAssets, ASSET_CATEGORIES, CNY_RATES, formatCents, LIQUIDITY_LEVELS, parseMoneyToCents, RISK_LEVELS,
-  type AssetAnalysis, type AssetItem,
+  analyzePolicy, POLICY_KEYS, POLICY_LABELS, sumCents, wealthAttribution,
+  type AssetAnalysis, type AssetItem, type InvestmentPolicy,
 } from '../domain';
 import { DistributionDonut, Meter, moneyTick, percent, tick } from './analyticsCharts';
 import { Badge, Button, CardSurface, cn, EmptyState, Field, inputClass, Modal, Progress } from './components';
@@ -43,22 +44,114 @@ function AssetHero({ report }: { report: AssetAnalysis }) {
 }
 
 function AssetHealth({ report }: { report: AssetAnalysis }) {
+  const { data } = useLedger();
+  const target = data.investmentPolicy?.reserveMonths;
+  const gap = data.investmentPolicy ? analyzePolicy(report, data.investmentPolicy).reserveGapCents : null;
   const { reserveMonths, monthlyRigidCents, cashCents, observedMonths, highRiskShare } = report;
   return <CardSurface className="insight-panel">
     <h2 className="flex items-center gap-2"><ShieldCheck size={20} className="text-mint" />应急储备金体检</h2>
     <div className="mb-3 mt-4 flex flex-wrap items-baseline justify-between gap-2">
-      <strong className={cn('text-3xl font-black', reserveMonths !== null && reserveMonths < 3 ? 'text-amber-700' : 'text-emerald-700')}>
+      <strong className={cn('text-3xl font-black', reserveMonths !== null && reserveMonths < (target ?? 3) ? 'text-amber-700' : 'text-emerald-700')}>
         {reserveMonths === null ? '待评估' : `${reserveMonths.toFixed(1)} 个月`}
-      </strong><span className="text-xs text-slate-500">参考 3–6 个月</span>
+      </strong><span className="text-xs text-slate-500">{target ? `个人目标 ${target} 个月` : '参考 3–6 个月'}</span>
     </div>
-    <Progress value={(reserveMonths ?? 0) / 6 * 100} color={report.shortfallCents ? 'bg-amber-500' : 'bg-mint'} />
-    <p className="mt-3 text-sm font-bold leading-6">{report.reserveAdvice}</p>
+    <Progress value={(reserveMonths ?? 0) / (target ?? 6) * 100} color={(gap ?? report.shortfallCents) ? 'bg-amber-500' : 'bg-mint'} />
+    <p className="mt-3 text-sm font-bold leading-6">{gap === null ? report.reserveAdvice : gap ? `距离个人目标还差 ${formatCents(gap)} 高流动现金。` : '高流动现金已覆盖个人应急目标。'}</p>
     <p className="insight-caption">高流动性现金 {formatCents(cashCents)} ÷ 月均刚性底线 {formatCents(monthlyRigidCents)}<br />
       <Link className="font-semibold text-brand hover:underline" to={`/analytics?month=${report.month}&view=six&basis=net`}>近 6 个月有净消费的 {observedMonths} 个月 · 必需 + 长期固定 →</Link></p>
     <div className="mt-4 rounded-xl bg-slate-50 p-3">
       <h3>高风险持仓占比 <span className={highRiskShare > 0.5 ? 'text-amber-700' : 'text-brand'}>{percent(highRiskShare)}</span></h3>
       <p className="insight-caption">{report.riskAdvice}</p>
     </div>
+  </CardSurface>;
+}
+
+function WealthBridge({ month }: { month: string }) {
+  const { data } = useLedger();
+  const bridge = useMemo(() => wealthAttribution(data, month), [data, month]);
+  const items = [['期初净资产', bridge.openingCents], ['真实收支结余', bridge.surplusCents], ['持仓估值变动', bridge.investmentChangeCents],
+    ['其他 / 待解释变动', bridge.unexplainedCents], ['期末净资产', bridge.closingCents]] as const;
+  return <CardSurface className="insight-panel">
+    <h2>本月净资产变化归因</h2>
+    <dl className="my-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-5">{items.map(([label, amount], index) =>
+      <div key={label} className={cn('rounded-xl p-4', index === 3 ? 'bg-amber-50 text-amber-900' : index === 4 ? 'bg-indigo-50 text-brand' : 'bg-slate-50')}>
+        <dt className="text-xs font-semibold">{label}</dt><dd className="mt-2 break-all text-lg font-black">{amount === null ? '缺少上月快照' : formatCents(amount, index > 0 && index < 4)}</dd>
+      </div>)}</dl>
+    <p className="insight-caption">期初 + 收支结余 + 估值变动 + 待解释变动 = 期末。结余沿用家庭收支口径，排除划转和报销。
+      {bridge.comparableCount ? `估值仅比较 ${bridge.comparableCount} 笔同币种、同投入成本的非现金持仓。` : '缺少可比持仓，已确认估值变动按零列示。'}
+      {bridge.openingCents === null ? '无上月快照，暂不计算差额。' : '新增或移除持仓、成本变化及其他未匹配差额保留待解释。'}</p>
+  </CardSurface>;
+}
+
+const draftPolicy: InvestmentPolicy = { targetBps: { cash: 2000, fixed_income: 3000, securities: 5000, wealth: 0, other: 0 }, reserveMonths: 6, principles: [] };
+
+function PolicyPanel({ report }: { report: AssetAnalysis }) {
+  const { data, updateData, notify } = useLedger();
+  const saved = data.investmentPolicy;
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [months, setMonths] = useState('');
+  const [principles, setPrinciples] = useState('');
+  function start() {
+    const initial = saved ?? draftPolicy;
+    setValues(Object.fromEntries(POLICY_KEYS.map(key => [key, String(initial.targetBps[key] / 100)])));
+    setMonths(String(initial.reserveMonths));
+    setPrinciples(initial.principles.join('\n'));
+    setEditing(true);
+  }
+  let candidate = saved;
+  let preview: ReturnType<typeof analyzePolicy> | undefined;
+  let error = '';
+  let total: number | undefined;
+  try {
+    if (editing) {
+      const targetBps = Object.fromEntries(POLICY_KEYS.map(key => [key, parseMoneyToCents(values[key])])) as InvestmentPolicy['targetBps'];
+      total = sumCents(Object.values(targetBps)) / 100;
+      candidate = { targetBps, reserveMonths: Number(months), principles: principles.split('\n').map(text => text.trim()).filter(Boolean) };
+    }
+    if (candidate) preview = analyzePolicy(report, candidate);
+  } catch (reason) { error = reason instanceof Error ? reason.message : '请检查目标比例'; }
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !preview || !candidate) return;
+    setBusy(true);
+    try {
+      await updateData({ ...data, investmentPolicy: candidate });
+      setEditing(false);
+      notify('投资目标已保存');
+    } catch (reason) { notify(reason instanceof Error ? reason.message : '保存失败', 'error'); }
+    finally { setBusy(false); }
+  }
+  return <CardSurface className="insight-panel">
+    <div className="flex flex-wrap items-center justify-between gap-2"><h2>投资配置目标与偏离</h2>
+      {!editing && <Button variant="soft" onClick={start}>{saved ? '编辑目标' : '设置投资目标'}</Button>}</div>
+    {editing && <form className="my-4 space-y-4 rounded-xl bg-slate-50 p-4" onSubmit={save}>
+      <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-6">
+        {POLICY_KEYS.map(key => <Field key={key} label={`${POLICY_LABELS[key]}（%）`}><input type="number" className={inputClass} name={key}
+          step="0.01" min="0" max="100" required value={values[key]} onChange={e => setValues({ ...values, [key]: e.target.value })} /></Field>)}
+        <Field label="应急储备（月）"><input type="number" className={inputClass} min="1" step="1" name="months" required value={months} onChange={e => setMonths(e.target.value)} /></Field>
+      </div>
+      <Field label="个人投资原则（每行一条）"><textarea className={inputClass} name="principles" value={principles} onChange={e => setPrinciples(e.target.value)} /></Field>
+      <div className="flex flex-wrap items-center gap-3 text-sm"><b>合计 {total ?? '—'}%</b>
+        {error && <span role="alert" className="text-red-700">{error}</span>}
+        <Button className="ml-auto" type="button" variant="ghost" onClick={() => setEditing(false)}>取消</Button>
+        <Button disabled={busy || !preview} type="submit">保存目标</Button></div>
+    </form>}
+    {preview && candidate ? <div className="mt-4 grid gap-5 lg:grid-cols-[1.5fr_1fr]">
+      <table className="w-full text-right text-xs sm:text-sm"><thead className="text-slate-500"><tr><th className="text-left">类别</th><th>当前</th><th>目标</th><th>偏离（百分点）</th></tr></thead>
+        <tbody>{preview.rows.map(row => <tr key={row.key} className="border-t border-slate-100">
+          <td className="py-3 text-left font-semibold">{row.label}</td><td>{row.currentPercent.toFixed(1)}%</td><td>{row.targetPercent}%</td>
+          <td className={cn('font-bold', (row.deviation ?? 0) < 0 ? 'text-amber-700' : 'text-brand')}>{row.deviation === null ? '—' : `${row.deviation > 0 ? '+' : ''}${row.deviation.toFixed(1)}`}</td>
+        </tr>)}</tbody></table>
+      <div className="space-y-3 rounded-xl bg-indigo-50/70 p-4 text-sm leading-6">
+        <p className="font-bold text-brand">{editing ? '调整预览' : '再平衡参考'} · 应急目标 {candidate.reserveMonths} 个月</p>
+        <p>{preview.advice}</p>
+        {!!preview.reserveGapCents && <p>距应急目标还差 {formatCents(preview.reserveGapCents)}。</p>}
+        <h3>个人投资原则</h3><ul className="list-inside list-disc break-words">{candidate.principles.map((text, i) => <li key={i}>{text}</li>)}</ul>
+        {!candidate.principles.length && <p className="text-slate-500">尚未填写个人原则。</p>}
+      </div>
+    </div> : !editing && <p className="insight-caption">设置目标比例、应急储备月数和投资原则后，可对照当前持仓查看偏离。</p>}
   </CardSurface>;
 }
 
@@ -135,7 +228,7 @@ function HoldingDialog({ editor: { action, item }, onClose }: { editor: Editor; 
       if (item && index < 0) throw new Error('该持仓已不存在，请关闭后重试');
       if (action === 'delete') assets.splice(index, 1);
       else {
-        const updatedAt = new Date().toISOString();
+        const updatedAt = repository.mode === 'demo' ? repository.today : new Date().toISOString();
         const marketValueCents = parseMoneyToCents(text('value'));
         const updated: AssetItem = action === 'value' ? { ...assets[index], marketValueCents, updatedAt } : {
           id: item?.id ?? crypto.randomUUID(), name: text('name'), platform: text('platform'), currency,
@@ -239,7 +332,9 @@ export function AssetsPage() {
       <Button onClick={() => setEditor({ action: 'add' })}><Plus size={16} />新增持仓</Button>
     </div>
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(340px,1fr)]"><AssetHero report={report} /><AssetHealth report={report} /></div>
+    <WealthBridge month={month} />
     <div className="insight-pair"><AllocationPanel report={report} /><WorthTrend report={report} /></div>
+    <PolicyPanel report={report} />
     <Holdings report={report} open={setEditor} />
     {editor && <HoldingDialog editor={editor} onClose={() => setEditor(undefined)} />}
   </div>;

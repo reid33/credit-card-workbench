@@ -1,4 +1,8 @@
 import type { AssetItem, NetWorthSnapshot } from './assets';
+import type { PointProgram } from './points';
+import type { CardBenefit } from './benefits';
+import type { InvestmentPolicy } from './wealthPolicy';
+import type { RewardPlan } from './recommendation';
 
 export type CardStatus = 'active' | 'archived';
 export type TransactionType =
@@ -84,6 +88,7 @@ export interface Card {
   annualFeeMonth?: number;
   waiverRuleText?: string;
   waiverManualProgress?: WaiverProgress;
+  rewardPlan?: RewardPlan;
   tags: string[];
   status: CardStatus;
   themeColor: string;
@@ -219,6 +224,13 @@ export interface AppSettings {
   thresholdComparison: '>' | '>=';
 }
 
+// Realized value only. Estimates never enter this register or the cash journal.
+export type CardReward = { id: string; date: string; cardId: string; amountCents: number } & (
+  | { kind: 'cashback' }
+  | { kind: 'redemption'; programId: string; points: number }
+  | { kind: 'benefit'; benefitId: string }
+);
+
 export interface LedgerData {
   schemaVersion: number;
   cards: Card[];
@@ -231,6 +243,10 @@ export interface LedgerData {
   categoryRules?: CategoryRule[];
   assets?: AssetItem[];
   netWorthSnapshots?: NetWorthSnapshot[];
+  pointPrograms?: PointProgram[];
+  cardBenefits?: CardBenefit[];
+  cardRewards?: CardReward[];
+  investmentPolicy?: InvestmentPolicy;
   subjects?: PhysicalSubject[];
   workEntries?: WorkLedgerEntry[];
   workOpeningCents?: number;
@@ -280,7 +296,10 @@ export const TRANSACTION_TYPES: TransactionType[] = [
 ];
 
 export const EMPTY_LEDGER: LedgerData = {
-  schemaVersion: 2,
+  schemaVersion: 3,
+  pointPrograms: [],
+  cardBenefits: [],
+  cardRewards: [],
   bankAccounts: [],
   accountTransfers: [],
   incomeRecords: [],

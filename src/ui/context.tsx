@@ -1,11 +1,13 @@
 import { createContext, useContext } from 'react';
-import type { LedgerData } from '../domain';
+import type { FinancialTask, LedgerData } from '../domain';
 import type { IndexedDbRepository, StorageMode } from '../storage';
 
 export interface LedgerContextValue {
   data: LedgerData;
   mode: StorageMode;
   repository: IndexedDbRepository;
+  tasks?: FinancialTask[];
+  onRestored?: (next: LedgerData) => void;
   updateData: (next: LedgerData) => Promise<void>;
   notify: (message: string, tone?: 'success' | 'error') => void;
 }

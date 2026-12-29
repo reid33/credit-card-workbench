@@ -21,6 +21,11 @@ export interface MonthlyMetrics {
 
 const CONFIRMED: Transaction['reviewStatus'][] = ['auto_pass', 'confirmed'];
 
+// ISO calendar days, including day zero, independent of local daylight saving.
+export function daysUntil(today: string, date: string) {
+  return (Date.parse(date.slice(0, 10)) - Date.parse(today.slice(0, 10))) / 86400000;
+}
+
 export function isConfirmedExpense(transaction: Pick<Transaction, 'type' | 'reviewStatus'>): boolean {
   return transaction.type === 'expense' && CONFIRMED.includes(transaction.reviewStatus);
 }

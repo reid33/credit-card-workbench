@@ -1,10 +1,14 @@
 import { BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, type LedgerData } from '../domain/types';
 import { summarizeWorkLedger, validateWorkEntry, WORK_STATUSES } from '../domain/workLedger';
-import { validateBankDocuments } from '../domain/accounts';
+import { validDate, validateBankDocuments } from '../domain/accounts';
+import { valuePoints } from '../domain/points';
+import { BENEFIT_CATEGORIES, benefitStatus, RESET_CYCLES } from '../domain/benefits';
+import { validatePolicy } from '../domain/wealthPolicy';
+import { validateRewardPlan } from '../domain/recommendation';
 import { withJournal } from '../domain/journal';
 import { auditJournal } from '../domain/auditEngine';
-import { ASSET_CATEGORIES, CNY_RATES, LIQUIDITY_LEVELS, RISK_LEVELS, valueHolding, withCurrentSnapshot } from '../domain/assets';
-import { DEMO_DATA, DEMO_MONTH, emptyLedger } from './demoData';
+import { ASSET_CATEGORIES, CNY_RATES, LIQUIDITY_LEVELS, RISK_LEVELS, toCnyCents, valueHolding, withCurrentSnapshot } from '../domain/assets';
+import { DEMO_DATA, DEMO_MONTH, DEMO_TODAY, emptyLedger } from './demoData';
 import type { BackupDiff, LedgerRepository, StorageMode } from './repository';
 
 const DB_NAMES: Record<StorageMode, string> = { demo: 'cc_demo_db', personal: 'cc_personal_db' };
@@ -17,13 +21,50 @@ function clone<T>(value: T): T {
 }
 
 function normalizeLedger(data: LedgerData): LedgerData {
-  const normalized = { ...data, schemaVersion: 2, assets: data.assets ?? [], netWorthSnapshots: data.netWorthSnapshots ?? [],
+  const normalized = { ...data, schemaVersion: 3, assets: data.assets ?? [], netWorthSnapshots: data.netWorthSnapshots ?? [],
+    pointPrograms: data.pointPrograms ?? [], cardBenefits: data.cardBenefits ?? [], cardRewards: data.cardRewards ?? [],
     bankAccounts: data.bankAccounts ?? [], incomeRecords: data.incomeRecords ?? [], accountTransfers: data.accountTransfers ?? [],
     workEntries: data.workEntries ?? [], subjects: data.subjects ?? [] };
   return data.schemaVersion === 1 || !data.journalEntries || !data.postings ? withJournal(normalized) : normalized;
 }
 
 const includesKey = (labels: object, key: string) => Object.prototype.hasOwnProperty.call(labels, key);
+const text = (value: string) => typeof value === 'string' && !!value.trim();
+
+function checkIds(rows: { id: string }[]) {
+  if (!Array.isArray(rows) || rows.some(row => !row || !text(row.id)) || new Set(rows.map(row => row.id)).size !== rows.length) {
+    throw new Error('积分、权益、收益或快照明细缺失或编号重复');
+  }
+}
+
+function validateWealth(data: LedgerData) {
+  const cards = new Set(data.cards.map(row => row.id));
+  const pools = data.pointPrograms ?? [];
+  const benefits = data.cardBenefits ?? [];
+  const rewards = data.cardRewards ?? [];
+  for (const rows of [pools, benefits, rewards]) checkIds(rows);
+  for (const card of data.cards) if (card.rewardPlan !== undefined) validateRewardPlan(card.rewardPlan);
+  for (const pool of pools) {
+    if (!text(pool.bankName) || !text(pool.programName) || !text(pool.updatedAt) || !validDate(pool.updatedAt.slice(0, 10))
+      || !Array.isArray(pool.linkedCardIds) || pool.linkedCardIds.some(id => !cards.has(id))
+      || new Set(pool.linkedCardIds).size !== pool.linkedCardIds.length) throw new Error('积分池字段或关联卡片无效');
+    valuePoints(pool, pool.updatedAt);
+  }
+  for (const item of benefits) {
+    if (!text(item.name) || !cards.has(item.cardId) || !BENEFIT_CATEGORIES.includes(item.category) || !RESET_CYCLES.includes(item.resetCycle)
+      || typeof item.needBooking !== 'boolean' || typeof item.note !== 'string') throw new Error('权益字段或所属卡片无效');
+    benefitStatus(item, item.expiresAt);
+  }
+  for (const row of rewards) {
+    if (!cards.has(row.cardId) || !validDate(row.date) || !Number.isSafeInteger(row.amountCents) || row.amountCents < 0
+      || !['cashback', 'redemption', 'benefit'].includes(row.kind) || (row.kind !== 'benefit' && !row.amountCents)
+      || (row.kind === 'benefit' && !benefits.some(item => item.id === row.benefitId && item.cardId === row.cardId))
+      || (row.kind === 'redemption' && (!Number.isSafeInteger(row.points) || row.points <= 0 || !pools.some(pool => pool.id === row.programId)))) {
+      throw new Error('实际收益金额、日期或来源无效');
+    }
+  }
+  if (data.investmentPolicy !== undefined) validatePolicy(data.investmentPolicy);
+}
 
 function validatePortfolio(data: LedgerData) {
   const ids = new Set<string>();
@@ -49,22 +90,31 @@ function validatePortfolio(data: LedgerData) {
       || ![point.totalAssetsCents, point.totalLiabilitiesCents].every(value => Number.isSafeInteger(value) && value >= 0)
       || point.netWorthCents !== point.totalAssetsCents - point.totalLiabilitiesCents) throw new Error('备份中的净资产快照无效或月份重复');
     months.add(point.month);
+    if (point.investments !== undefined) {
+      checkIds(point.investments);
+      for (const item of point.investments) {
+        if (!includesKey(CNY_RATES, item.currency)) throw new Error('持仓快照币种无效');
+        toCnyCents(item.costCents, item.currency);
+        toCnyCents(item.marketValueCents, item.currency);
+      }
+    }
   }
 }
 
 function validateBackup(raw: string): LedgerData {
   const parsed: unknown = JSON.parse(raw);
-  if (!parsed || typeof parsed !== 'object' || ![1, 2].includes((parsed as LedgerData).schemaVersion)) throw new Error('备份版本不受支持，仅支持 schemaVersion 1 或 2');
+  if (!parsed || typeof parsed !== 'object' || ![1, 2, 3].includes((parsed as LedgerData).schemaVersion)) throw new Error('备份版本不受支持，仅支持 schemaVersion 1、2、3');
   const data = parsed as LedgerData;
   const arrayKeys: Array<'cards' | 'transactions' | 'statements' | 'repayments' | 'refundAllocations' | 'importBatches'> = ['cards', 'transactions', 'statements', 'repayments', 'refundAllocations', 'importBatches'];
   for (const key of arrayKeys) {
     if (!Array.isArray(data[key])) throw new Error(`备份缺少数组字段：${key}`);
   }
   for (const key of ['assets', 'netWorthSnapshots', 'categoryRules', 'subjects', 'workEntries',
-    'bankAccounts', 'incomeRecords', 'accountTransfers', 'journalEntries', 'postings'] as const) {
+    'bankAccounts', 'incomeRecords', 'accountTransfers', 'journalEntries', 'postings', 'pointPrograms', 'cardBenefits', 'cardRewards'] as const) {
     if (data[key] !== undefined && !Array.isArray(data[key])) throw new Error(`备份字段须为数组：${key}`);
   }
-  if (data.schemaVersion === 2 && (!data.journalEntries || !data.postings)) throw new Error('v2 备份缺少分录或过账行');
+  if (data.schemaVersion >= 2 && (!data.journalEntries || !data.postings)) throw new Error('备份缺少分录或过账行');
+  validateWealth(data);
   validateBankDocuments(data);
   const subjects = new Set(['car']);
   for (const item of data.subjects ?? []) {
@@ -129,6 +179,10 @@ export function calculateBackupDiff(next: LedgerData, current: LedgerData): Back
     bankCount: next.bankAccounts?.length ?? 0,
     incomeCount: next.incomeRecords?.length ?? 0,
     transferCount: next.accountTransfers?.length ?? 0,
+    pointProgramCount: next.pointPrograms?.length ?? 0,
+    benefitCount: next.cardBenefits?.length ?? 0,
+    investmentPolicyCount: next.investmentPolicy ? 1 : 0,
+    rewardCount: next.cardRewards?.length ?? 0,
   };
 }
 
@@ -140,13 +194,18 @@ export class IndexedDbRepository implements LedgerRepository {
   constructor(mode: StorageMode) { this.mode = mode; }
 
   get currentMonth() {
-    return this.mode === 'demo' ? DEMO_MONTH : new Date().toISOString().slice(0, 7);
+    return this.mode === 'demo' ? DEMO_MONTH : this.today.slice(0, 7);
+  }
+
+  get today() {
+    return this.mode === 'demo' ? DEMO_TODAY : new Date().toISOString().slice(0, 10);
   }
 
   private forStorage(data: LedgerData) {
     const normalized = withJournal(normalizeLedger(data));
     validateBankDocuments(normalized);
-    return data.assets?.length || data.bankAccounts?.length || data.netWorthSnapshots?.length ? withCurrentSnapshot(normalized, this.currentMonth) : normalized;
+    validateWealth(normalized);
+    return normalized;
   }
 
   private open(): Promise<IDBDatabase | undefined> {
@@ -181,7 +240,15 @@ export class IndexedDbRepository implements LedgerRepository {
   }
 
   async save(data: LedgerData): Promise<void> {
-    const next = clone({ ...this.forStorage(data), updatedAt: new Date().toISOString() });
+    const normalized = this.forStorage(data);
+    // Only a ledger edit advances monthly history. Backup and recovery are read-only.
+    const next = data.assets?.length || data.bankAccounts?.length || data.netWorthSnapshots?.length
+      ? withCurrentSnapshot(normalized, this.currentMonth) : normalized;
+    await this.persist({ ...next, updatedAt: new Date().toISOString() });
+  }
+
+  private async persist(data: LedgerData) {
+    const next = clone(data);
     const db = await this.open();
     if (db) {
       try {
@@ -240,7 +307,8 @@ export class IndexedDbRepository implements LedgerRepository {
       });
       snapshotDb.close();
     }
-    await this.save(next);
+    // Restore the validated journal and historical snapshots verbatim, even for the current month.
+    await this.persist(next);
     return { data: await this.load(), beforeSnapshot, diff };
   }
 }

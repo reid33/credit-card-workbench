@@ -30,6 +30,7 @@ export interface NetWorthSnapshot {
   totalAssetsCents: number;
   totalLiabilitiesCents: number;
   netWorthCents: number;
+  investments?: Pick<AssetItem, 'id' | 'currency' | 'costCents' | 'marketValueCents'>[];
 }
 
 function checkAmount(cents: number) {
@@ -84,7 +85,10 @@ function mergeSnapshot(history: NetWorthSnapshot[], current: NetWorthSnapshot) {
 }
 
 export function withCurrentSnapshot(data: LedgerData, month: string): LedgerData {
-  const current = { month, ...calculateNetWorth(data) };
+  const positions = portfolio(data);
+  const investments = positions.active.filter(item => item.category !== 'cash')
+    .map(({ id, currency, costCents, marketValueCents }) => ({ id, currency, costCents, marketValueCents }));
+  const current = { month, ...totals(data, positions), investments };
   return { ...data, netWorthSnapshots: mergeSnapshot(data.netWorthSnapshots ?? [], current) };
 }
 

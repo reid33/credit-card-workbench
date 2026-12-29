@@ -1,10 +1,12 @@
 import { withCurrentSnapshot, type AssetItem } from '../domain/assets';
 import { periodMonths } from '../domain/calculations';
 import { withJournal } from '../domain/journal';
+import type { RewardPlan } from '../domain/recommendation';
 import { EMPTY_LEDGER, type AccountTransfer, type CarCategory, type Category, type IncomeRecord, type LedgerData, type ResolvedProfile, type Transaction } from '../domain/types';
 
 export const DEMO_MONTH = '2026-12';
-const demoTimestamp = '2026-12-29T09:00:00.000Z';
+export const DEMO_TODAY = '2026-12-29';
+const demoTimestamp = `${DEMO_TODAY}T09:00:00.000Z`;
 
 const positions: Omit<AssetItem, 'id' | 'updatedAt'>[] = [
   { name: '家庭应急活期', category: 'cash', platform: '晨光银行', costCents: 480000, marketValueCents: 480000, currency: 'CNY', riskLevel: 'low', liquidity: 'high', note: '家庭日常周转', linkedBankAccountId: 'bank-dawn' },
@@ -168,8 +170,53 @@ accountTransfers.push(
     kind: 'card_repayment', linkedStatementId: 'st-03', linkedPaymentId: 'pay-02', note: '晨光还款' },
 );
 
+function plan(scene: RewardPlan['scene'], baseBps: number, sceneBps: number, mobileBps: number,
+  pointsPerYuan = 0, walletFeeBps = 0, fxBps = 150): RewardPlan {
+  return { scene, baseBps, pointsPerYuan, walletFeeBps, fxBps,
+    world: { capKind: 'spend', limitCents: 10000000, usedCents: 0, rateBps: sceneBps },
+    mobile: { capKind: 'spend', limitCents: 8000000, usedCents: 0, rateBps: mobileBps } };
+}
+const plans: Record<string, RewardPlan> = {
+  'card-sea': plan('all', 40, 200, 200, 1, 300, 100),
+  'card-cloud': plan('travel', 100, 350, 100, 3, 0, 0),
+  'card-morning': plan('dining', 80, 400, 50, 2),
+  'card-lake': plan('large', 110, 150, 40),
+  'card-north': plan('energy', 40, 460, 0),
+  'card-grove': plan('abroad', 80, 300, 0, 0, 0, 20),
+};
+
 const demoLedger: LedgerData = {
-  schemaVersion: 2,
+  schemaVersion: 3,
+  pointPrograms: [
+    { id: 'pool-sea', bankName: '星海银行', programName: '星海积分池', linkedCardIds: ['card-sea'], balancePoints: 56820,
+      valuationPer10kCents: 2000, redeemStepPoints: 10000, expiringPoints30d: 12000, expiringDate: '2027-01-10', updatedAt: demoTimestamp },
+    { id: 'pool-cloud', bankName: '云帆银行', programName: '云帆里程积分', linkedCardIds: ['card-cloud'], balancePoints: 32150,
+      valuationPer10kCents: 4800, redeemStepPoints: 5000, expiringPoints30d: 0, updatedAt: demoTimestamp },
+    { id: 'pool-morning', bankName: '晨光银行', programName: '晨光生活分', linkedCardIds: ['card-morning'], balancePoints: 860,
+      valuationPer10kCents: 1200, redeemStepPoints: 1000, expiringPoints30d: 0, updatedAt: demoTimestamp },
+  ],
+  cardBenefits: [
+    { id: 'lounge', cardId: 'card-sea', name: '机场贵宾厅', category: '出行', totalCount: 4, usedCount: 1, resetCycle: '年',
+      expiresAt: '2026-12-31', officialValueCents: 26800, perceivedValueCents: 6500, needBooking: false, note: '出示当日登机凭证' },
+    { id: 'ride', cardId: 'card-cloud', name: '专车接送机', category: '出行', totalCount: 2, usedCount: 0, resetCycle: '季',
+      expiresAt: '2027-01-15', officialValueCents: 32000, perceivedValueCents: 10500, needBooking: true, note: '提前两天预约' },
+    { id: 'hotel', cardId: 'card-cloud', name: '山湾酒店礼遇', category: '酒店', totalCount: 1, usedCount: 0, resetCycle: '年',
+      expiresAt: '2027-03-12', officialValueCents: 68000, perceivedValueCents: 24000, needBooking: true, note: '含双人早餐' },
+    { id: 'film', cardId: 'card-lake', name: '全年影音会员', category: '影音', totalCount: 1, usedCount: 1, resetCycle: '年',
+      expiresAt: '2026-12-31', officialValueCents: 19800, perceivedValueCents: 8000, needBooking: false, note: '激活后一年有效' },
+    { id: 'wash', cardId: 'card-morning', name: '免费洗车', category: '生活', totalCount: 2, usedCount: 0, resetCycle: '月',
+      expiresAt: '2027-01-02', officialValueCents: 5800, perceivedValueCents: 2000, needBooking: false, note: '限基础清洗' },
+    { id: 'health', cardId: 'card-sea', name: '年度口腔检查', category: '健康', totalCount: 1, usedCount: 0, resetCycle: '年',
+      expiresAt: '2027-08-31', officialValueCents: 38000, perceivedValueCents: 9600, needBooking: true, note: '工作日可用' },
+  ],
+  cardRewards: [
+    { id: 'reward-1', cardId: 'card-sea', kind: 'cashback', date: '2026-11-06', amountCents: 12680 },
+    { id: 'reward-2', cardId: 'card-cloud', kind: 'redemption', programId: 'pool-cloud', points: 10000, date: '2026-10-10', amountCents: 4500 },
+    { id: 'reward-3', cardId: 'card-sea', kind: 'benefit', benefitId: 'lounge', date: '2026-09-20', amountCents: 6500 },
+    { id: 'reward-4', cardId: 'card-lake', kind: 'benefit', benefitId: 'film', date: '2026-05-02', amountCents: 8000 },
+  ],
+  investmentPolicy: { targetBps: { cash: 2000, fixed_income: 3000, securities: 5000, wealth: 0, other: 0 },
+    reserveMonths: 6, principles: ['单类权益不超过 60%', '保留 6 个月应急现金'] },
   bankAccounts: [
     { id: 'bank-sea', bankName: '星海银行', alias: '星海工资卡', last4: '6001', accountType: 'checking', openingDate: '2025-01-01',
       openingBalanceCents: 320000, reconciledAsOf: '2026-12-28', reconciledBalanceCents: 20952200, themeColor: '#3655d8' },
@@ -189,9 +236,14 @@ const demoLedger: LedgerData = {
   netWorthSnapshots: periodMonths(DEMO_MONTH, 24).slice(0, -1).map((month, index) => {
     const totalAssetsCents = 12500000 + 315000 * index + [0, 420000, 165000, -510000, 360000, 110000][index % 6];
     const totalLiabilitiesCents = 138000 + (index * 79100) % 453000;
-    return { month, totalAssetsCents, totalLiabilitiesCents, netWorthCents: totalAssetsCents - totalLiabilitiesCents };
+    const investments = month === '2026-11' ? positions.map((item, i) => ({ ...item, id: `holding-${i + 1}` }))
+      .filter(item => item.category !== 'cash').map(({ id, currency, costCents, marketValueCents }, i) => ({
+        id, currency, costCents, marketValueCents: marketValueCents + (i % 2 ? 1000 : -18000),
+      })) : undefined;
+    return { month, totalAssetsCents, totalLiabilitiesCents, netWorthCents: totalAssetsCents - totalLiabilitiesCents, investments };
   }),
-  cards,
+  cards: cards.map(card => ({ ...card, rewardPlan: plans[card.id],
+    waiverManualProgress: card.id === 'card-grove' ? { completed: 4800, target: 6000, updatedAt: DEMO_TODAY } : card.waiverManualProgress })),
   transactions: [
     tx({ id: 'tx-01', cardId: 'card-sea', type: 'expense', merchant: '星光超市', amountCents: 128800, transactionDate: '2026-11-27', statementPeriod: '2026-12', category: '购物', reviewStatus: 'confirmed' }),
     tx({ id: 'tx-02', cardId: 'card-sea', type: 'refund', merchant: '星光超市退款', amountCents: 128800, transactionDate: '2026-12-04', statementPeriod: '2026-12', category: '购物', reviewStatus: 'auto_pass', note: '跨月退款，待关联上月消费' }),

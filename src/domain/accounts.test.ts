@@ -82,12 +82,12 @@ describe('bank documents, cash flow and vouchers', () => {
 });
 
 describe('backup schema', () => {
-  it('migrates a real v1 shape without bank fields, preserving legacy rows and exporting v2', async () => {
+  it('migrates a real v1 shape without bank fields, preserving legacy rows and exporting v3', async () => {
     const repo = new IndexedDbRepository('personal');
     const legacy = { schemaVersion: 1, cards: [base.cards[0]], transactions: [DEMO_DATA.transactions[0]], statements: [], repayments: [],
       refundAllocations: [], merchantRules: {}, importBatches: [], settings: base.settings, updatedAt: date };
     const { data } = await repo.importJson(JSON.stringify(legacy));
-    expect(data).toMatchObject({ schemaVersion: 2, bankAccounts: [], incomeRecords: [], accountTransfers: [], transactions: legacy.transactions });
+    expect(data).toMatchObject({ schemaVersion: 3, bankAccounts: [], incomeRecords: [], accountTransfers: [], transactions: legacy.transactions });
     expect(JSON.parse(await repo.exportJson())).toEqual(data);
     const restored = await repo.importJson(await repo.exportJson(DEMO_DATA));
     expect(restored.data.accountTransfers).toEqual(DEMO_DATA.accountTransfers);
@@ -97,7 +97,7 @@ describe('backup schema', () => {
   it('rejects malformed money, broken vouchers and unknown versions before replacing user data', async () => {
     const repo = new IndexedDbRepository('personal');
     const ok = addIncome(base, salary);
-    for (const patch of [{ schemaVersion: 3 }, { incomeRecords: [{ ...salary, amountCents: 1.5 }] },
+    for (const patch of [{ schemaVersion: 4 }, { incomeRecords: [{ ...salary, amountCents: 1.5 }] },
       { bankAccounts: [{ ...a, openingBalanceCents: Number.MAX_SAFE_INTEGER }] }, { postings: ok.postings!.slice(1) }]) {
       await expect(repo.importJson(JSON.stringify({ ...ok, ...patch }))).rejects.toThrow();
     }

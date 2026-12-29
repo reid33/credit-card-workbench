@@ -1,0 +1,47 @@
+import { useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
+import { Bell, ChevronRight } from 'lucide-react';
+import { formatCents, PRIORITIES, type FinancialTask } from '../domain';
+import { Badge, Button, cn, Modal } from './components';
+import { useLedger } from './context';
+
+const tones = { P0: 'red', P1: 'amber', P2: 'blue', P3: 'slate' } as const;
+const colors = { P0: 'bg-red-50 text-red-800', P1: 'bg-amber-50 text-amber-800', P2: 'bg-blue-50 text-blue-800', P3: 'bg-slate-50 text-slate-700' };
+
+export function TaskList({ rows, close }: { rows: FinancialTask[]; close?: () => void }) {
+  return <div className="space-y-2">
+    {rows.map(row => <Link key={row.id} to={row.targetRoute} onClick={close}
+      className={cn('flex items-center gap-2 rounded-xl p-3 text-xs hover:ring-1 hover:ring-current', colors[row.priority])}>
+      <strong className="self-start">{row.priority}</strong>
+      <span className="min-w-0 flex-1 break-words"><b className="block">{row.title}</b>
+        {close && <span className="mt-1 block leading-5">{row.reason}</span>}
+        {row.dueDate && <span className="mt-1 block opacity-80">{row.dueDate}</span>}</span>
+      {row.amountCents !== undefined && <b className="max-w-[35%] break-all">{formatCents(row.amountCents)}</b>}
+      <ChevronRight size={14} className="shrink-0" />
+    </Link>)}
+    {!rows.length && <p className="py-3 text-center text-sm text-slate-500">当前没有待办</p>}
+  </div>;
+}
+
+export function TaskCenter({ bell = false }: { bell?: boolean }) {
+  const { tasks = [] } = useLedger();
+  const [open, setOpen] = useState(false);
+  const [priority, setPriority] = useState<FinancialTask['priority']>();
+  const close = () => { setOpen(false); setPriority(undefined); };
+  return <>
+    {bell ? <button className={cn('relative rounded-xl p-2', colors[tasks[0]?.priority ?? 'P3'])}
+      title="财务待办" aria-label={`财务待办 ${tasks.length} 项`} onClick={() => setOpen(true)}><Bell size={17} />
+      {!!tasks.length && <b className="absolute -right-1 -top-1 rounded-full bg-red-600 px-1 text-[10px] text-white">{tasks.length}</b>}
+    </button> : <Button variant="ghost" onClick={() => setOpen(true)}>财务待办 <Badge tone={tasks.length ? tones[tasks[0].priority] : 'green'}>{tasks.length} 项</Badge></Button>}
+    {open && createPortal(<Modal title="财务待办中心" onClose={close} wide><div className="whitespace-normal">
+      <div className="mb-4 flex flex-wrap gap-2">
+        <Button variant={!priority ? 'primary' : 'ghost'} onClick={() => setPriority(undefined)}>全部 {tasks.length}</Button>
+        {PRIORITIES.map(key => <button key={key} aria-pressed={priority === key} onClick={() => setPriority(key)}
+          className={cn('rounded-xl px-3 text-xs font-bold', colors[key], priority === key && 'ring-2 ring-current')}>
+          {key} · {tasks.filter(row => row.priority === key).length}</button>)}
+      </div>
+      <TaskList rows={tasks.filter(row => !priority || row.priority === priority)} close={close} />
+    </div></Modal>, document.body)}
+  </>;
+}

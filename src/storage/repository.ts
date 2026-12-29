@@ -14,6 +14,10 @@ export interface BackupDiff {
   bankCount: number;
   incomeCount: number;
   transferCount: number;
+  pointProgramCount: number;
+  benefitCount: number;
+  investmentPolicyCount: number;
+  rewardCount: number;
 }
 
 export interface LedgerRepository {

@@ -14,6 +14,7 @@ import { Change, SpendingChart, percent } from './analyticsCharts';
 import type { Card, Category, CoverageStatus, LedgerData, Statement, Transaction } from '../domain';
 import { importedReviewStatus, parseImportedRows, parseMarkdownTable, rowsToTransactions, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
 import { useLedger } from './context';
+import { TaskCenter, TaskList } from './TaskCenter';
 import type { BackupDiff } from '../storage';
 import { Badge, Button, CardIdentity, CardSurface, CoverageBadge, EmptyState, Field, KpiCard, Modal, Money, PaymentStatusBadge, Progress, SectionHeading, StatusBadge, TableWrap, cn, feeLabel as displayFeeLabel, formatTransactionType, inputClass } from './components';
 
@@ -24,26 +25,20 @@ const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 function cardName(data: LedgerData, id: string) { const card = data.cards.find((item) => item.id === id); return card ? `${card.bankName} · ${card.cardName} · ${card.last4}` : '未知卡片'; }
 
 export function DashboardPage() {
-  const { data, repository } = useLedger();
+  const { data, repository, tasks = [] } = useLedger();
   const navigate = useNavigate();
   const [month, setMonth] = useState(repository.currentMonth);
   const [net, setNet] = useState(false);
   const metrics = useMemo(() => calculateMonthlyMetrics(data, month), [data, month]);
   const coverage = useMemo(() => calculateCoverage(data.statements.filter((item) => item.statementPeriod === month)), [data.statements, month]);
-  const pending = data.transactions.filter((item) => !item.isWorkAdvance && item.reviewStatus === 'pending' && (item.type === 'expense' || item.type === 'utility_payment'));
   const fees = data.transactions.filter((item) => ['annual_fee', 'interest', 'late_fee', 'installment_fee'].includes(item.type) && item.feeStatus !== 'resolved' && item.feeStatus !== 'refunded');
-  const dueStatements = data.statements.filter(item => calculateStatementRemaining(item, data.repayments) > 0)
-    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-  const flagged = data.transactions.filter(item => !item.isWorkAdvance && item.reviewStatus === 'flagged');
   const basis = net ? 'net' : 'gross';
   const monthly = useMemo(() => analyzeSpending(data, { month, basis, view: 'month',
     threshold: { reviewThresholdCents: SPENDING_TIERS.significant, thresholdComparison: '>' } }), [data, basis, month]);
   const worth = useMemo(() => calculateNetWorth(data), [data]);
   const flow = useMemo(() => familyCashFlow(data, month), [data, month]);
   const health = diagnoseSpending(monthly);
-  const nextWeek = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
-  const dueSoon = dueStatements.filter(item => item.dueDate <= nextWeek);
-  const urgent = dueSoon.length + pending.length + flagged.length + fees.length;
+  const urgent = tasks.filter(row => row.priority === 'P0' || row.priority === 'P1');
   const year = useMemo(() => analyzeSpending(data, { month, basis, view: 'year' }), [data, basis, month]);
   const analytics = `/analytics?month=${month}&basis=${basis}`;
   const timeline = [...data.repayments].sort((a, b) => b.paidDate.localeCompare(a.paidDate)).slice(0, 5);
@@ -68,12 +63,8 @@ export function DashboardPage() {
         <p className="text-xs leading-5 text-slate-500">刚性底线 {percent(monthly.nature.rigidShare)} · 日常基线 {formatCents(monthly.nature.baseline.amountCents)}</p>
       </Link>
       <CardSurface className="min-w-0">
-        <h2 className="flex items-center justify-between text-sm font-bold text-slate-600">紧急待办 <Badge tone={urgent ? 'amber' : 'green'}>{urgent} 项</Badge></h2>
-        <div className="mt-3 space-y-2 text-xs font-semibold">
-          <Link className="flex justify-between gap-2 hover:text-brand" to={`/cards?tab=statements&month=${dueSoon[0]?.statementPeriod ?? repository.currentMonth}`}>已逾期或 7 日内到期 <b className="text-red-600">{dueSoon.length} 张账单</b></Link>
-          <Link className="flex justify-between gap-2 hover:text-brand" to="/ledger?review=pending">待核实消费 / 缴费 <b>{pending.length} 笔</b></Link>
-          <div className="flex flex-wrap justify-between gap-2"><Link className="hover:text-brand" to="/ledger?review=flagged">异常 {flagged.length} 笔 →</Link><Link className="hover:text-brand" to="/cards">未处理费用 {fees.length} 笔 →</Link></div>
-        </div>
+        <div className="mb-2 flex items-center justify-between gap-2"><h2 className="text-sm font-bold text-slate-600">优先处理 · {urgent.length}</h2><TaskCenter /></div>
+        <TaskList rows={urgent.slice(0, 2)} />
       </CardSurface>
     </div>
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-100 bg-indigo-50/70 px-5 py-4 text-sm font-bold">
@@ -106,18 +97,10 @@ export function DashboardPage() {
           <strong className="my-1 block text-2xl font-black">{formatCents(monthly.large.amountCents)}</strong>
           <p className="text-xs text-indigo-100">{monthly.large.count} 笔 · 占本月消费 {percent(monthly.large.share)}</p>
         </Link>
-        <div className="grid gap-2 text-sm font-bold">
-          <Link className="flex justify-between rounded-lg bg-slate-50 p-3 hover:bg-amber-50" to="/ledger?review=pending"><span>消费与缴费待核实</span><span className="text-amber-700">{pending.length} 笔</span></Link>
-          <Link className="flex justify-between rounded-lg bg-slate-50 p-3 hover:bg-red-50" to="/ledger?review=flagged">疑似异常消费<span className="text-red-600">{flagged.length} 笔</span></Link>
-          <Link className="flex justify-between rounded-lg bg-slate-50 p-3 hover:bg-red-50" to="/cards">未处理费用<span className="text-red-600">{fees.length} 笔</span></Link>
+        <TaskList rows={tasks.slice(0, 4)} />
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-brand">
+          <TaskCenter /><Link to="/cards">未处理费用 {fees.length} 笔 →</Link><Link to="/cards?tab=statements">全部账单 →</Link>
         </div>
-        <div className="flex justify-between text-sm font-bold">近期账单提醒<Link className="text-xs text-brand" to="/cards?tab=statements">全部账单 →</Link></div>
-        {dueStatements.slice(0, 3).map(item => <Link key={item.id} to={`/cards?tab=statements&month=${item.statementPeriod}`} className="flex items-center justify-between gap-2 text-sm hover:text-brand">
-          <span className="min-w-0"><b className="block truncate">{data.cards.find(card => card.id === item.cardId)?.cardName}</b>
-            <span className={cn('text-xs', item.dueDate < today() ? 'text-red-600' : 'text-slate-500')}>{item.dueDate} {item.dueDate < today() ? '已过还款日' : '到期'}</span></span>
-          <Money cents={calculateStatementRemaining(item, data.repayments)} />
-        </Link>)}
-        {!dueStatements.length && <p className="text-sm text-slate-500">暂无待还账单</p>}
       </CardSurface>
     </div>
     <div className="grid gap-4 md:grid-cols-3">
@@ -144,7 +127,7 @@ export function CardsPage() {
   const [editing, setEditing] = useState<Card>();
   const [showArchived, setShowArchived] = useState(false);
   const fees = data.transactions.filter((item) => ['annual_fee', 'interest', 'late_fee', 'installment_fee'].includes(item.type));
-  const saveCard = (form: CardFormState) => { const card: Card = { id: editing?.id ?? uid('card'), bankName: form.bankName, cardName: form.cardName, last4: form.last4, creditLimitCents: Math.round(Number(form.creditLimit || 0) * 100), billingDay: Number(form.billingDay) || undefined, dueDay: Number(form.dueDay) || undefined, annualFeeMonth: Number(form.annualFeeMonth) || undefined, waiverRuleText: form.waiverRuleText || undefined, waiverManualProgress: editing?.waiverManualProgress, tags: form.tags.split(',').map((tag) => tag.trim()).filter(Boolean), status: editing?.status ?? 'active', themeColor: form.themeColor }; void updateData({ ...data, cards: editing ? data.cards.map((item) => item.id === card.id ? card : item) : [...data.cards, card] }); setShowForm(false); setEditing(undefined); notify(editing ? '卡片资料已更新' : '卡片已新增'); };
+  const saveCard = (form: CardFormState) => { const card: Card = { ...editing, id: editing?.id ?? uid('card'), bankName: form.bankName, cardName: form.cardName, last4: form.last4, creditLimitCents: Math.round(Number(form.creditLimit || 0) * 100), billingDay: Number(form.billingDay) || undefined, dueDay: Number(form.dueDay) || undefined, annualFeeMonth: Number(form.annualFeeMonth) || undefined, waiverRuleText: form.waiverRuleText || undefined, waiverManualProgress: editing?.waiverManualProgress, tags: form.tags.split(',').map((tag) => tag.trim()).filter(Boolean), status: editing?.status ?? 'active', themeColor: form.themeColor }; void updateData({ ...data, cards: editing ? data.cards.map((item) => item.id === card.id ? card : item) : [...data.cards, card] }); setShowForm(false); setEditing(undefined); notify(editing ? '卡片资料已更新' : '卡片已新增'); };
   const archive = async (card: Card) => { await updateData({ ...data, cards: data.cards.map((item) => item.id === card.id ? { ...item, status: item.status === 'archived' ? 'active' : 'archived' } : item) }); notify(card.status === 'archived' ? '卡片已恢复' : '卡片已归档，历史流水仍保留'); };
   const visible = data.cards.filter((card) => showArchived || card.status === 'active');
   return <div className="space-y-6"><SectionHeading eyebrow="cards & annual fees" title="卡片与年费管理" description="管理额度、刷免进度和需要跟进的费用。归档只改变卡片状态，不会删除历史。" action={<div className="flex gap-2"><Button variant="soft" onClick={() => setShowArchived((value) => !value)}>{showArchived ? '隐藏已归档' : '显示已归档'}</Button><Button onClick={() => { setEditing(undefined); setShowForm(true); }}><Plus size={17} />新增卡片</Button></div>} /><div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{visible.map((card) => { const progress = card.waiverManualProgress; const systemCount = data.transactions.filter((item) => item.cardId === card.id && item.type === 'expense').length; return <CardSurface key={card.id} className={cn(card.status === 'archived' && 'opacity-70')}><div className="-mx-5 -mt-5 mb-5 h-2 rounded-t-2xl" style={{ backgroundColor: card.themeColor }} /><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold text-slate-400">{card.bankName}</p><h3 className="mt-1 font-extrabold text-ink">{card.cardName}</h3><p className="mt-1 text-xs font-bold tracking-widest text-slate-400">•••• {card.last4}</p></div><Badge tone={card.status === 'active' ? 'green' : 'slate'}>{card.status === 'active' ? '使用中' : '已归档'}</Badge></div><div className="mt-5 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3"><div><p className="text-xs text-slate-400">信用额度</p><p className="mt-1 text-sm font-black">{formatCents(card.creditLimitCents)}</p></div><div><p className="text-xs text-slate-400">年费节点</p><p className="mt-1 text-sm font-black">{card.annualFeeMonth ? `预计 ${card.annualFeeMonth} 月` : '未设置'}</p></div></div><div className="mt-4 flex flex-wrap gap-1.5">{card.tags.map((tag) => <Badge key={tag} tone={tag.includes('待') ? 'amber' : 'slate'}>{tag}</Badge>)}</div>{progress && <div className="mt-4"><div className="mb-2 flex justify-between text-xs font-bold text-slate-500"><span>人工刷免进度</span><span>{progress.completed.toLocaleString()} / {progress.target.toLocaleString()}</span></div><Progress value={progress.completed / progress.target * 100} color="bg-mint" /><p className="mt-2 text-xs text-slate-400">系统内消费笔数参考：{systemCount} 笔（不替代人工核定）</p></div>}{!progress && card.waiverRuleText && <p className="mt-4 text-xs text-slate-500">刷免规则：{card.waiverRuleText} · 系统消费笔数参考 {systemCount} 笔</p>}<div className="mt-5 flex justify-end gap-1 border-t border-slate-100 pt-3"><Button variant="ghost" className="px-2 text-xs" onClick={() => { setEditing(card); setShowForm(true); }}>编辑</Button><Button variant="ghost" className="px-2 text-xs" onClick={() => void archive(card)}>{card.status === 'archived' ? '恢复' : '归档'}<Archive size={14} /></Button></div></CardSurface>; })}</div>{!visible.length && <EmptyState title="还没有卡片" detail="添加第一张卡片，开始建立本地账本。" />}
@@ -209,7 +192,9 @@ export function StatementsPage() {
   };
   const saveRepayment = (statement: Statement, amount: string, date: string, note: string) => { const payment = { paymentId: uid('payment'), statementId: statement.id, cardId: statement.cardId, amountCents: parseMoneyToCents(amount), paidDate: date, evidenceType: 'user_declared' as const, note: note || undefined }; void updateData({ ...data, repayments: [...data.repayments, payment] }); setRepayFor(undefined); notify('已记录用户声明，还可在列表中升级银行入账'); };
   const upgrade = (paymentId: string) => { void updateData({ ...data, repayments: data.repayments.map((payment) => payment.paymentId === paymentId ? { ...payment, evidenceType: 'bank_confirmed' as const } : payment) }); notify('同一 paymentId 已升级为银行已入账，金额未重复累加'); };
-  const statements = data.statements.filter((statement) => statement.statementPeriod === period);
+  const target = new URLSearchParams(location.search).get('statement');
+  const statements = data.statements.filter((statement) => statement.statementPeriod === period)
+    .sort((a, b) => Number(b.id === target) - Number(a.id === target));
   return <div className="space-y-6"><SectionHeading eyebrow="statements & repayment" title="账单与还款跟踪" description="摘要可以先建档，明细覆盖率和银行余额快照各自独立记录。" action={<div className="flex gap-2"><input type="month" value={period} onChange={(e) => setPeriod(e.target.value)} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold" /><Button onClick={() => setShowForm(true)}><Plus size={17} />新增摘要</Button></div>} /><div className="grid gap-4 sm:grid-cols-3"><CardSurface><p className="text-xs font-bold text-slate-400">本期账单张数</p><p className="mt-2 text-3xl font-black">{statements.length}</p><p className="mt-1 text-xs text-slate-400">当前筛选账期</p></CardSurface><CardSurface><p className="text-xs font-bold text-slate-400">动态待还</p><p className="mt-2 text-3xl font-black text-red-500">{formatCents(statements.reduce((sum, item) => sum + calculateStatementRemaining(item, data.repayments), 0))}</p><p className="mt-1 text-xs text-slate-400">快照优先，扣减有效还款</p></CardSurface><CardSurface><p className="text-xs font-bold text-slate-400">用户声明待入账</p><p className="mt-2 text-3xl font-black text-amber-500">{data.repayments.filter((payment) => payment.evidenceType === 'user_declared').length}</p><p className="mt-1 text-xs text-slate-400">升级不会新建第二笔</p></CardSurface></div>{statements.length ? <div className="space-y-4">{statements.map((statement) => { const status = calculateStatementPaymentStatus(statement, data.repayments); const relatedPayments = data.repayments.filter((payment) => payment.statementId === statement.id); return <CardSurface key={statement.id}><div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap items-center gap-2"><h3 className="font-extrabold">{cardName(data, statement.cardId)}</h3><CoverageBadge status={statement.coverageStatus} /><PaymentStatusBadge status={status} /></div><p className="mt-2 text-sm text-slate-500">{statement.statementPeriod} 账单 · 到期日 {statement.dueDate} · 最低还款 {formatCents(statement.minimumPaymentCents)}</p></div><div className="text-right"><p className="text-xs font-bold text-slate-400">动态剩余应还</p><p className="mt-1 text-2xl font-black text-ink">{formatCents(calculateStatementRemaining(statement, data.repayments))}</p></div></div><div className="mt-5 grid gap-3 rounded-xl bg-slate-50 p-4 text-sm sm:grid-cols-3"><div><p className="text-xs text-slate-400">账单本期应还</p><p className="mt-1 font-black">{formatCents(statement.statementBalanceCents)}</p></div><div><p className="text-xs text-slate-400">银行余额快照</p><p className="mt-1 font-black">{statement.remainingAmountAsOfCents !== undefined ? `${formatCents(statement.remainingAmountAsOfCents)} · ${statement.balanceAsOf}` : '未录入'}</p></div><div><p className="text-xs text-slate-400">覆盖说明</p><p className="mt-1 font-medium text-slate-600">{statement.sourceNote || '暂无备注'}</p></div></div><div className="mt-4 flex flex-wrap items-center gap-2"><Button variant="soft" onClick={() => setRepayFor(statement)}><ArrowUpRight size={15} />声明还款</Button>{relatedPayments.filter((payment) => payment.evidenceType === 'user_declared').map((payment) => <Button key={payment.paymentId} variant="ghost" onClick={() => upgrade(payment.paymentId)}><Check size={15} />将 {formatCents(payment.amountCents)} 升级为银行已入账</Button>)}</div>{relatedPayments.length > 0 && <div className="mt-4 border-t border-slate-100 pt-3 text-xs text-slate-400">还款记录：{relatedPayments.map((payment) => <span key={payment.paymentId} className="ml-3 font-semibold">{payment.paidDate} {formatCents(payment.amountCents)} · {payment.evidenceType === 'bank_confirmed' ? '银行已确认' : '用户声明'}</span>)}</div>}</CardSurface>; })}</div> : <EmptyState title="这个账期没有账单摘要" detail="可以先录入一张摘要，不需要等待逐笔流水导入。" />}{showForm && <StatementForm cards={data.cards.filter((card) => card.status === 'active')} onSave={saveStatement} onClose={() => setShowForm(false)} />}{repayFor && <RepaymentForm statement={repayFor} onSave={(amount, date, note) => saveRepayment(repayFor, amount, date, note)} onClose={() => setRepayFor(undefined)} />}</div>;
 }
 
@@ -334,7 +319,7 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
 }
 
 export function ImportPage() {
-  const { data, mode, updateData, repository, notify } = useLedger();
+  const { data, mode, updateData, repository, notify, onRestored } = useLedger();
   type BackupPreview = BackupDiff & { raw: string };
   const [paste, setPaste] = useState('');
   const [sourceRows, setSourceRows] = useState<ParsedImportRow[]>([]);
@@ -398,7 +383,8 @@ export function ImportPage() {
     if (!backupDiff) return;
     try {
       const result = await repository.importJson(backupDiff.raw, data);
-      await updateData(result.data);
+      if (onRestored) onRestored(result.data);
+      else await updateData(result.data);
       setBackupDiff(undefined); setSourceRows([]);
       setCardId(spendingAccounts(result.data).find(card => card.status === 'active')?.id ?? '');
       notify('备份已恢复，恢复前快照已在内存中保留至本次页面会话');
@@ -427,14 +413,16 @@ export function ImportPage() {
       <CardSurface><SectionHeading eyebrow="schema" title="本地数据保护" description="演示库与个人库使用不同 IndexedDB 数据库。" />
         <div className="space-y-3">
           <div className="rounded-xl bg-emerald-50 p-4"><p className="text-sm font-extrabold text-emerald-800">当前库：{mode === 'demo' ? 'cc_demo_db · 虚构演示' : 'cc_personal_db · 个人账本'}</p>
-            <p className="mt-1 text-xs leading-5 text-emerald-700/80">切换模式不会覆盖另一套数据。JSON 全量备份使用 schemaVersion 2，支持恢复 v1 备份。</p></div>
+            <p className="mt-1 text-xs leading-5 text-emerald-700/80">切换模式不会覆盖另一套数据。JSON 全量备份使用 schemaVersion 3，支持恢复 v1、v2 备份。</p></div>
           <Button className="w-full" variant="soft" onClick={() => void exportBackup()}><Download size={16} />导出 JSON 全量备份</Button>
           <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"><FileSpreadsheet size={16} />选择 JSON 并预览 diff
             <input type="file" accept=".json,application/json" className="hidden" onChange={e => e.target.files?.[0] && void loadBackup(e.target.files[0])} /></label>
           {backupDiff && <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm"><p className="font-extrabold text-amber-900">恢复前 diff 预览</p>
             <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-amber-800"><span>新增卡片 {backupDiff.cardsAdded}</span><span>移除卡片 {backupDiff.cardsRemoved}</span>
               <span>新增流水 {backupDiff.transactionsAdded}</span><span>移除流水 {backupDiff.transactionsRemoved}</span><span>账单变化 {backupDiff.statementsChanged}</span>
-              <span>银行账户 {backupDiff.bankCount}</span><span>收入 {backupDiff.incomeCount}</span><span>划转 {backupDiff.transferCount}</span></div>
+              <span>银行账户 {backupDiff.bankCount}</span><span>收入 {backupDiff.incomeCount}</span><span>划转 {backupDiff.transferCount}</span>
+              <span>积分池 {backupDiff.pointProgramCount}</span><span>权益 {backupDiff.benefitCount}</span>
+              <span>实际收益 {backupDiff.rewardCount}</span><span>投资目标 {backupDiff.investmentPolicyCount} 套</span></div>
             <div className="mt-3 flex gap-2"><Button onClick={() => void restore()}>确认恢复</Button><Button variant="ghost" onClick={() => setBackupDiff(undefined)}>取消</Button></div></div>}
         </div>
       </CardSurface>

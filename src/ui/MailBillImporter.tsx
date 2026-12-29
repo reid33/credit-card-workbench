@@ -1,10 +1,24 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { CheckCircle2, FileUp, Mail, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
-import { spendingAccounts } from '../domain';
-import type { RawImportedRow } from '../domain/importers';
+import { CheckCircle2, FileUp, Mail, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
+import { appendTransactions, categoryRules, merchantSignature, spendingAccounts, type Card } from '../domain';
+import { fileFingerprint, parseImportedRows, rowsToTransactions, type RawImportedRow } from '../domain/importers';
 import { probeLocalDisk, type LocalDiskHealth } from '../storage';
 import { Badge, Button, CardSurface, Field, inputClass, SectionHeading } from './components';
 import { useLedger } from './context';
+
+const BANK_COLORS: Record<string, string> = {
+  招商银行: '#C8161D',
+  工商银行: '#B81C22',
+  建设银行: '#005BAC',
+  农业银行: '#008B73',
+  交通银行: '#1D4B9A',
+  中国银行: '#A6192E',
+  广发银行: '#D4232A',
+  光大银行: '#6B2D8F',
+  中信银行: '#C8102E',
+  浦发银行: '#003B7E',
+  汇丰银行: '#DB0011',
+};
 
 interface MailAccount {
   id: string;
@@ -45,7 +59,7 @@ export function MailBillImporter({
 }: {
   onLoadRows: (rows: RawImportedRow[], sourceName: string, fingerprintSeed: string, suggestedCardId?: string) => void;
 }) {
-  const { data, notify } = useLedger();
+  const { data, updateData, notify } = useLedger();
   const [health, setHealth] = useState<LocalDiskHealth | null>(null);
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
   const [presets, setPresets] = useState<Record<string, MailPreset>>({});
@@ -63,8 +77,9 @@ export function MailBillImporter({
 
   // Fetch state
   const [selectedAccountId, setSelectedAccountId] = useState('all');
-  const [months, setMonths] = useState('6');
+  const [months, setMonths] = useState('12');
   const [fetching, setFetching] = useState(false);
+  const [autoImporting, setAutoImporting] = useState(false);
   const [bills, setBills] = useState<ParsedMailBill[]>([]);
   const [checkedBills, setCheckedBills] = useState<Record<string, boolean>>({});
   const [emlBusy, setEmlBusy] = useState(false);
@@ -149,7 +164,7 @@ export function MailBillImporter({
       const res = await fetch('/api/mail/fetch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accountId: selectedAccountId, months: Number(months) || 6, maxEmails: 60 }),
+        body: JSON.stringify({ accountId: selectedAccountId, months: Number(months) || 12, maxEmails: 180 }),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string; bills?: ParsedMailBill[]; errors?: string[] };
       if (!res.ok || !json.ok) throw new Error(json.error || '拉取失败');
@@ -238,6 +253,105 @@ export function MailBillImporter({
     const seed = selected.map(b => b.id).join(',');
     const firstCard = selected.length === 1 ? suggestCardId(selected[0]) : undefined;
     onLoadRows(merged, `邮箱批量账单（${selected.length} 封）`, `mail-batch:${seed}`, firstCard);
+  }
+
+  async function autoCreateCardsAndImport() {
+    const selected = bills.filter(b => checkedBills[b.id] && b.rows.length > 0);
+    if (!selected.length) {
+      notify('请先勾选包含流水明细的账单', 'error');
+      return;
+    }
+    setAutoImporting(true);
+    try {
+      const nextCards: Card[] = [...data.cards];
+      let createdCards = 0;
+
+      const ensureCard = (bankName: string, rawLast4?: string): string => {
+        const cleanLast4 = (rawLast4 && /^\d{4}$/.test(rawLast4)) ? rawLast4 : '0000';
+        const shortBank = bankName.replace(/银行$/, '');
+        // 1. 先按银行 + 尾号精确匹配
+        let found = nextCards.find(c =>
+          c.status === 'active'
+          && c.last4 === cleanLast4
+          && (c.bankName.includes(shortBank) || shortBank.includes(c.bankName.replace(/银行$/, ''))),
+        );
+        // 2. 若账单带真实4位尾号，也允许按尾号匹配已有卡
+        if (!found && cleanLast4 !== '0000') {
+          found = nextCards.find(c => c.status === 'active' && c.last4 === cleanLast4);
+        }
+        // 3. 若账单无尾号，匹配该银行任意已有活跃卡
+        if (!found && cleanLast4 === '0000') {
+          found = nextCards.find(c => c.status === 'active' && (c.bankName.includes(shortBank) || c.cardName.includes(shortBank)));
+        }
+        if (found) return found.id;
+
+        const newCard: Card = {
+          id: `card-${crypto.randomUUID().slice(0, 8)}`,
+          bankName,
+          cardName: `${bankName}信用卡`,
+          last4: cleanLast4,
+          creditLimitCents: 5000000,
+          tags: ['邮箱自动建卡'],
+          status: 'active',
+          themeColor: BANK_COLORS[bankName] ?? '#2157A5',
+        };
+        nextCards.push(newCard);
+        createdCards++;
+        return newCard.id;
+      };
+
+      const rules = categoryRules(data);
+      const seen = new Set(data.transactions.map(merchantSignature));
+      const batchId = `batch-${crypto.randomUUID().slice(0, 8)}`;
+      const allNewTransactions = [];
+      let skippedDuplicates = 0;
+
+      for (const bill of selected) {
+        const parsed = parseImportedRows(bill.rows, data.settings, `${bill.bankName} ${bill.billingMonth}`, rules);
+        for (let i = 0; i < parsed.length; i++) {
+          const row = parsed[i];
+          const rowLast4 = bill.rows[i]?.cardLast4 || bill.cardLast4;
+          const cardId = ensureCard(bill.bankName, rowLast4);
+          const sig = merchantSignature({ ...row, cardId });
+          if (seen.has(sig)) {
+            skippedDuplicates++;
+            continue;
+          }
+          seen.add(sig);
+          const txs = rowsToTransactions([row], cardId, batchId, data.settings);
+          allNewTransactions.push(...txs);
+        }
+      }
+
+      if (!allNewTransactions.length && createdCards === 0) {
+        notify(`所选 ${selected.length} 封账单中的所有流水均已导入过（跳过 ${skippedDuplicates} 笔重复）`);
+        return;
+      }
+
+      const batch = {
+        id: batchId,
+        createdAt: new Date().toISOString(),
+        sourceName: `邮箱一键导入（${selected.length} 封账单）`,
+        fingerprint: fileFingerprint(selected.map(b => b.id).join(',')),
+        transactionIds: allNewTransactions.map(t => t.id),
+        status: 'active' as const,
+      };
+
+      const withCards = { ...data, cards: nextCards };
+      const nextData = {
+        ...appendTransactions(withCards, allNewTransactions),
+        importBatches: [...data.importBatches, batch],
+      };
+      await updateData(nextData);
+      notify(
+        `导入完成！自动新建 ${createdCards} 张银行卡，新增 ${allNewTransactions.length} 笔真实流水`
+        + (skippedDuplicates > 0 ? `（自动跳过 ${skippedDuplicates} 笔重复）` : ''),
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '一键导入失败', 'error');
+    } finally {
+      setAutoImporting(false);
+    }
   }
 
   const activePresetHint = presets[preset]?.hint;
@@ -353,11 +467,16 @@ export function MailBillImporter({
         <div className="mt-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold text-slate-600">
-              已识别 {bills.length} 封银行账单邮件（勾选后可一键载入下方去重与 AI 自动分类预览）：
+              已识别 {bills.length} 封银行账单邮件（已自动勾选全部含明细的账单，可直接一键自动建卡并导入）：
             </p>
-            <Button variant="soft" onClick={loadCheckedBills}>
-              合并载入已选账单至下方预览
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="soft" onClick={loadCheckedBills}>
+                仅载入下方预览
+              </Button>
+              <Button onClick={() => void autoCreateCardsAndImport()} disabled={autoImporting}>
+                <Sparkles size={15} />{autoImporting ? '正在自动建卡并导入…' : '自动建卡并一键导入已选账单'}
+              </Button>
+            </div>
           </div>
           <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
             {bills.map(bill => (

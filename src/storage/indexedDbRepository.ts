@@ -9,6 +9,7 @@ import { withJournal } from '../domain/journal';
 import { auditJournal } from '../domain/auditEngine';
 import { ASSET_CATEGORIES, CNY_RATES, LIQUIDITY_LEVELS, RISK_LEVELS, toCnyCents, valueHolding, withCurrentSnapshot } from '../domain/assets';
 import { DEMO_DATA, DEMO_MONTH, DEMO_TODAY, emptyLedger } from './demoData';
+import { probeLocalDisk, readLocalLedger, readLocalRecovery, writeLocalLedger, writeLocalRecovery } from './localDisk';
 import type { BackupDiff, LedgerRepository, StorageMode } from './repository';
 
 const DB_NAMES: Record<StorageMode, string> = { demo: 'cc_demo_db', personal: 'cc_personal_db' };
@@ -220,6 +221,16 @@ export class IndexedDbRepository implements LedgerRepository {
 
   async load(): Promise<LedgerData> {
     if (this.memory) return clone(this.memory);
+    const disk = await probeLocalDisk();
+    if (disk) {
+      const stored = await readLocalLedger(this.mode);
+      if (stored) this.memory = normalizeLedger(stored);
+      else {
+        this.memory = this.mode === 'demo' ? clone(DEMO_DATA) : emptyLedger();
+        await this.save(this.memory);
+      }
+      return clone(this.memory);
+    }
     const db = await this.open();
     if (!db) {
       this.memory = this.mode === 'demo' ? clone(DEMO_DATA) : emptyLedger();
@@ -249,6 +260,12 @@ export class IndexedDbRepository implements LedgerRepository {
 
   private async persist(data: LedgerData) {
     const next = clone(data);
+    const disk = await probeLocalDisk();
+    if (disk) {
+      await writeLocalLedger(this.mode, next);
+      this.memory = next;
+      return;
+    }
     const db = await this.open();
     if (db) {
       try {
@@ -265,6 +282,12 @@ export class IndexedDbRepository implements LedgerRepository {
 
   async getRecoverySnapshot(): Promise<string | undefined> {
     if (this.recoverySnapshot) return this.recoverySnapshot;
+    const disk = await probeLocalDisk();
+    if (disk) {
+      const snapshot = await readLocalRecovery(this.mode);
+      this.recoverySnapshot = snapshot;
+      return snapshot;
+    }
     const db = await this.open();
     if (!db) return undefined;
     const snapshot = await new Promise<string | undefined>((resolve, reject) => {
@@ -298,14 +321,19 @@ export class IndexedDbRepository implements LedgerRepository {
     const beforeSnapshot = await this.exportJson(currentData);
     const diff = calculateBackupDiff(next, currentData);
     this.recoverySnapshot = beforeSnapshot;
-    const snapshotDb = await this.open();
-    if (snapshotDb) {
-      await new Promise<void>((resolve, reject) => {
-        const request = snapshotDb.transaction(STORE, 'readwrite').objectStore(STORE).put(beforeSnapshot, SNAPSHOT_KEY);
-        request.onsuccess = () => resolve();
-        request.onerror = () => reject(request.error);
-      });
-      snapshotDb.close();
+    const disk = await probeLocalDisk();
+    if (disk) {
+      await writeLocalRecovery(this.mode, beforeSnapshot);
+    } else {
+      const snapshotDb = await this.open();
+      if (snapshotDb) {
+        await new Promise<void>((resolve, reject) => {
+          const request = snapshotDb.transaction(STORE, 'readwrite').objectStore(STORE).put(beforeSnapshot, SNAPSHOT_KEY);
+          request.onsuccess = () => resolve();
+          request.onerror = () => reject(request.error);
+        });
+        snapshotDb.close();
+      }
     }
     // Restore the validated journal and historical snapshots verbatim, even for the current month.
     await this.persist(next);

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Archive, Check, Download, FileSpreadsheet, Filter, Link2, Plus, RefreshCw, Save, Search, SlidersHorizontal, Trash2, Upload, WandSparkles } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -13,7 +13,7 @@ import type { Card, Category, CoverageStatus, LedgerData, Statement, Transaction
 import { importedReviewStatus, parseImportedRows, parseMarkdownTable, rowsToTransactions, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
 import { useLedger } from './context';
 import { usePrivacy } from './privacy';
-import type { BackupDiff } from '../storage';
+import { probeLocalDisk, type BackupDiff, type LocalDiskHealth } from '../storage';
 import { ArrowUpRight, Badge, Button, CardIdentity, CardSurface, CoverageBadge, EmptyState, Field, Modal, Money, PaymentStatusBadge, Progress, SectionHeading, StatusBadge, TableWrap, cn, feeLabel as displayFeeLabel, formatTransactionType, inputClass } from './components';
 
 const currentMonth = () => new Date().toISOString().slice(0, 7);
@@ -247,6 +247,8 @@ export function ImportPage() {
   const [backupDiff, setBackupDiff] = useState<BackupPreview>();
   const [showSettings, setShowSettings] = useState(false);
   const [fileInputKey, setFileInputKey] = useState(0);
+  const [diskHealth, setDiskHealth] = useState<LocalDiskHealth | null>(null);
+  useEffect(() => { void probeLocalDisk().then(setDiskHealth); }, []);
   const duplicateIndexes = useMemo(() => {
     const seen = new Set(data.transactions.map(merchantSignature));
     const duplicates = new Set<number>();
@@ -327,10 +329,23 @@ export function ImportPage() {
         <div className="mt-4"><textarea className={cn(inputClass, 'min-h-36 font-mono text-xs')} value={paste} onChange={e => setPaste(e.target.value)} placeholder={'表格或 Markdown：\n| 日期 | 账期 | 商户 | 金额 | 类型 |\n| --- | --- | --- | --- | --- |\n| 2026-12-01 | 2026-12 | 示例商户 | 88.00 | 消费 |'} />
           <div className="mt-2 flex justify-end"><Button onClick={parsePaste} disabled={!paste.trim()}><WandSparkles size={16} />解析粘贴内容</Button></div></div>
       </CardSurface> : <div className="grid items-start gap-5 lg:grid-cols-2">
-      <CardSurface><SectionHeading title="本地数据保护" description="演示库与个人库使用不同 IndexedDB 数据库。" />
+      <CardSurface><SectionHeading title="本地数据保护" description={diskHealth ? '当前已启用本地硬盘直存模式，数据直接落盘为标准 JSON 文件，不存入浏览器缓存。' : '演示库与个人库使用不同 IndexedDB 数据库。'} />
         <div className="space-y-3">
-          <div className="rounded-xl bg-emerald-50 p-4"><p className="text-sm font-extrabold text-emerald-800">当前库：{mode === 'demo' ? 'cc_demo_db · 虚构演示' : 'cc_personal_db · 个人账本'}</p>
-            <p className="mt-1 text-xs leading-5 text-emerald-700/80">切换模式不会覆盖另一套数据。JSON 全量备份使用 schemaVersion 3，支持恢复 v1、v2 备份。</p></div>
+          <div className="rounded-xl bg-emerald-50 p-4">
+            <p className="text-sm font-extrabold text-emerald-800">
+              {diskHealth
+                ? `硬盘直存：${mode === 'demo' ? 'demo-ledger.json · 虚构演示' : 'personal-ledger.json · 个人真实账本'}`
+                : `当前库：${mode === 'demo' ? 'cc_demo_db · 虚构演示' : 'cc_personal_db · 个人账本'}`}
+            </p>
+            {diskHealth ? (
+              <p className="mt-1 break-all text-xs leading-5 text-emerald-700/90">
+                数据目录：<code>{diskHealth.dataDir}</code><br />
+                每日自动备份：<code>{diskHealth.backupDir}</code>（跨 Windows / Mac 拷贝整个目录即可完整迁移）
+              </p>
+            ) : (
+              <p className="mt-1 text-xs leading-5 text-emerald-700/80">切换模式不会覆盖另一套数据。JSON 全量备份使用 schemaVersion 3，支持恢复 v1、v2 备份。</p>
+            )}
+          </div>
           <Button className="w-full" variant="soft" onClick={() => void exportBackup()}><Download size={16} />导出 JSON 全量备份</Button>
           <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"><FileSpreadsheet size={16} />选择 JSON 并预览 diff
             <input type="file" accept=".json,application/json" className="hidden" onChange={e => e.target.files?.[0] && void loadBackup(e.target.files[0])} /></label>

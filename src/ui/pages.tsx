@@ -8,6 +8,7 @@ import { BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, re
 import { WorkTransfer } from './WorkLedger';
 import { BankOptions } from './QuickBooking';
 import { CollectionGuide } from './CollectionGuide';
+import { MailBillImporter } from './MailBillImporter';
 import { addTransfer, checkCents, parseMoneyToCents, spendingAccounts } from '../domain';
 import type { Card, Category, CoverageStatus, LedgerData, Statement, Transaction } from '../domain';
 import { importedReviewStatus, parseImportedRows, parseMarkdownTable, rowsToTransactions, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
@@ -315,6 +316,14 @@ export function ImportPage() {
     <SectionHeading title={backup ? '备份与学习规则' : '多平台采集与导入'} description={backup ? '管理本机备份、消费归类和核实规则。' : '支持表格文件、粘贴和 Markdown；每次导入都可追溯到批次。'}
       action={<Button variant="soft" onClick={() => setShowSettings(true)}><SlidersHorizontal size={16} />导入规则设置</Button>} />
     {!backup && <CollectionGuide />}
+    {!backup && (
+      <MailBillImporter
+        onLoadRows={(rows, name, seed, suggestedCardId) => {
+          if (suggestedCardId) setCardId(suggestedCardId);
+          readRows(rows, name, seed);
+        }}
+      />
+    )}
     {!backup ?
       <CardSurface><SectionHeading eyebrow="step 1" title="导入流水" description="先解析，再人工确认列和疑似重复。" />
         <div className="grid gap-3 sm:grid-cols-2">

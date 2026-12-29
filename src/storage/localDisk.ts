@@ -6,6 +6,7 @@ export interface LocalDiskHealth {
   storage: 'local-disk';
   dataDir: string;
   backupDir: string;
+  mailSync?: boolean;
 }
 
 let cachedHealth: Promise<LocalDiskHealth | null> | null = null;

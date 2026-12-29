@@ -27,10 +27,21 @@ function readValue(row: RawImportedRow, keys: string[]): string {
 }
 
 function normalizeDate(value: string): string {
-  const text = value.trim().replace(/\//g, '-');
-  const match = text.match(/^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?/);
-  if (!match) throw new Error(`无法识别日期：${value}`);
-  return `${match[1]}-${match[2].padStart(2, '0')}-${(match[3] ?? '01').padStart(2, '0')}`;
+  const raw = String(value ?? '').trim();
+  // Excel numeric serial date (e.g. 46350 -> 2026-11-24)
+  if (/^\d{5}(?:\.\d+)?$/.test(raw)) {
+    const serial = Math.floor(Number(raw));
+    if (serial > 25569 && serial < 70000) {
+      const dt = new Date((serial - 25569) * 86400 * 1000);
+      return dt.toISOString().slice(0, 10);
+    }
+  }
+  const text = raw.replace(/[/.年]/g, '-').replace(/月/g, '-').replace(/日/g, '');
+  const match = text.match(/(\d{4})-(\d{1,2})(?:-(\d{1,2}))?/);
+  if (match) return `${match[1]}-${match[2].padStart(2, '0')}-${(match[3] ?? '01').padStart(2, '0')}`;
+  const compact = raw.match(/^(20\d{2})(\d{2})(\d{2})/);
+  if (compact) return `${compact[1]}-${compact[2]}-${compact[3]}`;
+  throw new Error(`无法识别日期：${value}`);
 }
 
 function linkText(value: string): { text: string; url?: string } {
@@ -42,27 +53,42 @@ export function parseImportedRows(rows: RawImportedRow[], settings: AppSettings,
   let previousPeriod = '';
   let previousSource = '';
   return rows.filter((row) => Object.values(row).some(Boolean)).map((row) => {
-    const date = normalizeDate(readValue(row, ['交易日期', '日期', 'date']));
+    const date = normalizeDate(readValue(row, ['交易日期', '交易时间', '交易日', '记账日期', '记账日', '入账日期', '付款时间', '日期', 'date', 'Transaction Date']));
     const periodValue = readValue(row, ['账期', '账单周期', 'statementPeriod']) || previousPeriod;
-    const sourceValue = readValue(row, ['来源', '账户', 'source']) || previousSource;
+    const sourceValue = readValue(row, ['来源', '支付方式', '收/付款方式', '账户', 'source']) || previousSource;
     if (periodValue === '同上') {
       if (!previousPeriod) throw new Error('第一条数据不能使用“同上”账期');
     } else previousPeriod = periodValue || date.slice(0, 7);
     if (sourceValue === '同上') {
       if (!previousSource) throw new Error('第一条数据不能使用“同上”来源');
-    } else previousSource = sourceValue || '手工导入';
-    const merchantLink = linkText(readValue(row, ['商户', '商户名称', 'merchant', '摘要']));
-    const rawType = readValue(row, ['类型', '交易类型', 'type']);
+    } else previousSource = sourceValue || source || '手工导入';
+    const rawMerchant = readValue(row, ['商户', '商户名称', '交易对方', '交易描述', '交易说明', '对方名称', '商品', '商品说明', 'merchant', '摘要', 'Description']);
+    const rawSubDesc = readValue(row, ['商品', '商品说明', '交易备注', '备注']);
+    const combinedMerchant = rawMerchant && rawSubDesc && rawSubDesc !== '/' && rawSubDesc !== rawMerchant && !rawMerchant.includes(rawSubDesc)
+      ? `${rawMerchant} · ${rawSubDesc}`.slice(0, 60)
+      : (rawMerchant || rawSubDesc);
+    const merchantLink = linkText(combinedMerchant);
+    const rawType = readValue(row, ['类型', '交易类型', '收/支', '收支类型', 'type']);
     const typeMap: Record<string, TransactionType> = {
-      消费: 'expense', 消费类: 'expense', 退款: 'refund', 还款: 'repayment', 缴费: 'utility_payment',
-      年费: 'annual_fee', 利息: 'interest', 违约金: 'late_fee', 分期手续费: 'installment_fee', 撤销: 'excluded',
+      消费: 'expense', 消费类: 'expense', 支出: 'expense', 商户消费: 'expense',
+      退款: 'refund', 退货: 'refund', 收入: 'refund',
+      还款: 'repayment', 缴费: 'utility_payment',
+      年费: 'annual_fee', 利息: 'interest', 违约金: 'late_fee', 分期手续费: 'installment_fee',
+      撤销: 'excluded', 不计收支: 'excluded',
     };
-    const type = typeMap[rawType] ?? (Object.keys(typeMap).includes(rawType) ? typeMap[rawType] : 'expense');
-    const amountText = readValue(row, ['金额', '交易金额', 'amount', 'amountCents']);
+    const type = typeMap[rawType]
+      ?? (/还款/.test(rawType) || /还款/.test(combinedMerchant) ? 'repayment'
+        : /退款|退货/.test(rawType) ? 'refund'
+        : /年费/.test(rawType) ? 'annual_fee'
+        : /利息/.test(rawType) ? 'interest'
+        : 'expense');
+    const amountText = readValue(row, ['金额', '金额(元)', '金额（元）', '交易金额', '记账金额', '结算金额', '入账金额', '人民币金额', '交易金额/币种', '入账金额/币种', 'amount', 'amountCents'])
+      .replace(/[¥￥,\s]/g, '')
+      .replace(/\/(?:RMB|CNY|USD|HKD|EUR).*$/i, '');
     const amountCents = /cents?$/i.test(Object.keys(row).find((key) => key.toLowerCase().includes('amount')) ?? '')
       ? Number(amountText)
       : parseMoneyToCents(amountText);
-    const rawCategory = readValue(row, ['分类', '类别', 'category']);
+    const rawCategory = readValue(row, ['分类', '交易分类', '类别', 'category']);
     const provided = categoryValues.includes(rawCategory as Category) ? rawCategory as Category : '其他';
     const merchant = merchantLink.text || '未命名商户';
     const decision = type === 'expense' ? classifyExpense(merchant, rules, provided) : undefined;

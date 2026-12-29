@@ -121,6 +121,60 @@ export function DashboardPage() {
     return { due30Cents, annualNetRewardCents, expiringCount: expiringBenefits + expiringPoints };
   }, [data, currentYear, today, tasks]);
 
+  const repaymentBoard = useMemo(() => {
+    const todayDate = new Date(`${today}T00:00:00`);
+    const dayDiff = (iso: string) => Math.round((new Date(`${iso}T00:00:00`).getTime() - todayDate.getTime()) / 86400000);
+    const nextDueFromDay = (dueDay: number) => {
+      const y = todayDate.getFullYear();
+      const m = todayDate.getMonth();
+      const clampDay = (year: number, monthIdx: number, day: number) => {
+        const maxD = new Date(year, monthIdx + 1, 0).getDate();
+        return new Date(year, monthIdx, Math.min(day, maxD));
+      };
+      let target = clampDay(y, m, dueDay);
+      if (target < todayDate) target = clampDay(y, m + 1, dueDay);
+      return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`;
+    };
+
+    const activeCards = data.cards.filter(c => c.status === 'active');
+    const items = activeCards.map(card => {
+      const openStatements = data.statements
+        .filter(s => s.cardId === card.id)
+        .map(s => ({ statement: s, remainingCents: calculateStatementRemaining(s, data.repayments) }))
+        .filter(row => row.remainingCents > 0)
+        .sort((a, b) => a.statement.dueDate.localeCompare(b.statement.dueDate));
+      const remainingCents = sumCents(openStatements.map(r => r.remainingCents));
+      const nearestDueDate = openStatements[0]?.statement.dueDate ?? (card.dueDay ? nextDueFromDay(card.dueDay) : undefined);
+      const daysLeft = nearestDueDate ? dayDiff(nearestDueDate) : null;
+      const monthSpendCents = sumCents(
+        data.transactions
+          .filter(t => t.cardId === card.id && t.type === 'expense' && t.transactionDate.startsWith(currentMonth))
+          .map(t => t.amountCents),
+      );
+      return {
+        card,
+        remainingCents,
+        monthSpendCents,
+        hasStatement: openStatements.length > 0,
+        nearestDueDate,
+        daysLeft,
+      };
+    });
+
+    items.sort((a, b) => {
+      if ((a.remainingCents > 0) !== (b.remainingCents > 0)) return a.remainingCents > 0 ? -1 : 1;
+      if (a.daysLeft !== null && b.daysLeft !== null && a.daysLeft !== b.daysLeft) return a.daysLeft - b.daysLeft;
+      if (a.daysLeft !== null && b.daysLeft === null) return -1;
+      if (a.daysLeft === null && b.daysLeft !== null) return 1;
+      return b.monthSpendCents - a.monthSpendCents;
+    });
+
+    const totalRemainingCents = sumCents(items.map(i => i.remainingCents));
+    const totalMonthSpendCents = sumCents(items.map(i => i.monthSpendCents));
+    const urgentCount = items.filter(i => i.remainingCents > 0 && i.daysLeft !== null && i.daysLeft <= 5).length;
+    return { items, totalRemainingCents, totalMonthSpendCents, urgentCount };
+  }, [data.cards, data.statements, data.repayments, data.transactions, today, currentMonth]);
+
   const incomeDeltaPct = prevCashFlow.incomeCents > 0
     ? ((cashFlow.incomeCents - prevCashFlow.incomeCents) / prevCashFlow.incomeCents) * 100
     : null;
@@ -238,6 +292,88 @@ export function DashboardPage() {
           </div>
         </CardSurface>
       </div>
+
+      {/* Row 1.5: Prominent Credit Card Repayment Priority Board */}
+      <CardSurface className="border-amber-200/80 bg-gradient-to-r from-white via-white to-amber-50/35">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#101D2E] text-[#B89A62]">
+              <CreditCard size={18} />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-extrabold text-[#152334]">信用卡还款看板</h2>
+                {repaymentBoard.urgentCount > 0 ? (
+                  <Badge tone="red">{repaymentBoard.urgentCount} 张 5 天内到期</Badge>
+                ) : repaymentBoard.totalRemainingCents > 0 ? (
+                  <Badge tone="amber">有待还账单</Badge>
+                ) : (
+                  <Badge tone="green">当前无逾期/待还账单</Badge>
+                )}
+              </div>
+              <p className="text-xs text-[#596779]">按到期日倒计时与金额置顶排序，杜绝忘记还款产生的利息与违约金</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="text-right">
+              <div className="text-[11px] font-semibold text-[#596779]">
+                {repaymentBoard.totalRemainingCents > 0 ? '账单剩余待还合计' : `${currentMonth} 各卡刷卡参考合计`}
+              </div>
+              <div className="text-xl font-black tabular-nums text-[#152334]">
+                {formatCents(repaymentBoard.totalRemainingCents > 0 ? repaymentBoard.totalRemainingCents : repaymentBoard.totalMonthSpendCents)}
+              </div>
+            </div>
+            <Link
+              to="/cards?tab=statements"
+              className="inline-flex items-center gap-1 rounded-xl bg-[#101D2E] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#1a2e47]"
+            >
+              去还款 / 核对账单 <ArrowRight size={14} />
+            </Link>
+          </div>
+        </div>
+
+        {repaymentBoard.items.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-center text-xs text-slate-500">
+            暂未添加信用卡，前往「数据管理」拉取邮箱账单可一键自动建卡，或在「信用卡」页手动添加。
+          </div>
+        ) : (
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {repaymentBoard.items.slice(0, 12).map(({ card, remainingCents, monthSpendCents, hasStatement, nearestDueDate, daysLeft }) => {
+              const badgeTone = daysLeft === null ? 'slate'
+                : daysLeft <= 0 && remainingCents > 0 ? 'red'
+                : daysLeft <= 5 && remainingCents > 0 ? 'red'
+                : daysLeft <= 10 ? 'amber'
+                : 'blue';
+              const dueText = daysLeft === null ? '待设还款日'
+                : daysLeft < 0 && remainingCents > 0 ? `已逾期 ${-daysLeft} 天`
+                : daysLeft === 0 ? '今日到期'
+                : `${daysLeft} 天后 (${nearestDueDate?.slice(5)})`;
+              return (
+                <Link
+                  key={card.id}
+                  to={hasStatement ? '/cards?tab=statements' : '/cards'}
+                  className="group relative flex flex-col justify-between rounded-xl border border-[#E5E9EF] bg-white p-3.5 transition hover:border-[#2157A5]/50 hover:shadow-sm"
+                >
+                  <span className="absolute inset-y-3 left-0 w-1 rounded-r-full" style={{ backgroundColor: card.themeColor }} />
+                  <div className="flex items-start justify-between gap-2 pl-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-[#152334] group-hover:text-[#2157A5]">{card.bankName}</p>
+                      <p className="truncate text-[11px] text-[#596779]">{card.cardName} · {card.last4}</p>
+                    </div>
+                    <Badge tone={badgeTone}>{dueText}</Badge>
+                  </div>
+                  <div className="mt-3 flex items-baseline justify-between border-t border-slate-100 pt-2 pl-2">
+                    <span className="text-[11px] text-[#596779]">{hasStatement ? '本期剩余待还' : '本月刷卡参考'}</span>
+                    <strong className={`text-sm font-extrabold tabular-nums ${hasStatement && remainingCents > 0 ? 'text-[#BF3E45]' : 'text-[#152334]'}`}>
+                      {formatCents(hasStatement ? remainingCents : monthSpendCents)}
+                    </strong>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        )}
+      </CardSurface>
 
       {/* Row 2: 4-Column Cash Flow Strip */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

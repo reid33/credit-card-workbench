@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { Archive, Check, Download, FileSpreadsheet, Filter, Link2, Plus, RefreshCw, Save, Search, SlidersHorizontal, Trash2, Upload, WandSparkles } from 'lucide-react';
+import { Archive, Check, Download, FileSpreadsheet, Filter, FolderOpen, Link2, Plus, RefreshCw, Save, Search, SlidersHorizontal, Trash2, Upload, WandSparkles } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { CATEGORIES, TRANSACTION_TYPES, appendTransactions, calculateStatementPaymentStatus, calculateStatementRemaining, categoryRules, getBatchRevocationDependencies, isConfirmedExpense, markPossibleDuplicates, merchantSignature, needsCategory, validateRefundAllocation } from '../domain';
 import { CategoryDialog, LedgerTools } from './CategoryTools';
@@ -248,6 +248,9 @@ export function ImportPage() {
   const [backupDiff, setBackupDiff] = useState<BackupPreview>();
   const [showSettings, setShowSettings] = useState(false);
   const [fileInputKey, setFileInputKey] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [batchParsing, setBatchParsing] = useState(false);
+  const [fileReports, setFileReports] = useState<Array<{ name: string; count: number; error?: string }>>([]);
   const [diskHealth, setDiskHealth] = useState<LocalDiskHealth | null>(null);
   useEffect(() => { void probeLocalDisk().then(setDiskHealth); }, []);
   const duplicateIndexes = useMemo(() => {
@@ -277,7 +280,131 @@ export function ImportPage() {
     } catch (error) { notify(error instanceof Error ? error.message : '解析失败', 'error'); }
   };
   const parsePaste = () => { try { const rows = paste.trim().startsWith('|') ? parseMarkdownTable(paste) : paste.trim().split(/\r?\n/).map((line) => line.split(/\t|,/)).map((cells) => Object.fromEntries(['日期', '账期', '商户', '金额', '类型', '分类', '来源'].map((key, index) => [key, cells[index] ?? '']))); readRows(rows, '表格粘贴', paste); } catch (error) { notify(error instanceof Error ? error.message : '粘贴解析失败', 'error'); } };
-  const parseFile = async (file: File) => { try { const buffer = await file.arrayBuffer(); const workbook = XLSX.read(buffer, { type: 'array', raw: true }); const first = workbook.Sheets[workbook.SheetNames[0]]; const rows = XLSX.utils.sheet_to_json<RawImportedRow>(first, { defval: '' }); readRows(rows, file.name, `${file.name}:${file.size}:${file.lastModified}`); } catch (error) { notify(error instanceof Error ? error.message : '文件解析失败', 'error'); } };
+  const parseSpreadsheetToRows = async (file: File): Promise<RawImportedRow[]> => {
+    const buffer = await file.arrayBuffer();
+    let workbook: XLSX.WorkBook;
+    if (/\.csv$/i.test(file.name)) {
+      const utf8 = new TextDecoder('utf-8').decode(buffer);
+      const text = utf8.includes('\uFFFD') ? new TextDecoder('gb18030').decode(buffer) : utf8;
+      workbook = XLSX.read(text, { type: 'string', raw: true });
+    } else {
+      workbook = XLSX.read(buffer, { type: 'array', raw: true });
+    }
+    const first = workbook.Sheets[workbook.SheetNames[0]];
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(first, { header: 1, defval: '' });
+    // 自动跳过微信/支付宝/银行账单前 0~40 行汇总说明，精准定位真正的表头行
+    let headerIdx = 0;
+    for (let i = 0; i < Math.min(40, matrix.length); i++) {
+      const joined = matrix[i].map(c => String(c ?? '').trim()).join(' ');
+      const hasDate = /(交易日期|交易时间|交易日|记账日期|记账日|入账日期|付款时间|日期|Transaction Date|\bDate\b)/i.test(joined);
+      const hasAmtOrMerchant = /(金额|商户|交易对方|交易描述|摘要|Amount|Description)/i.test(joined);
+      if (hasDate && hasAmtOrMerchant) {
+        headerIdx = i;
+        break;
+      }
+    }
+    const headers = (matrix[headerIdx] ?? []).map(h => String(h ?? '').trim());
+    const out: RawImportedRow[] = [];
+    for (let i = headerIdx + 1; i < matrix.length; i++) {
+      const cells = matrix[i];
+      if (!cells || !cells.some(c => String(c ?? '').trim())) continue;
+      const obj: RawImportedRow = {};
+      headers.forEach((h, idx) => { if (h) obj[h] = String(cells[idx] ?? '').trim(); });
+      out.push(obj);
+    }
+    return out;
+  };
+
+  const parseFilesBatch = async (files: File[]) => {
+    const supported = files.filter(f => /\.(csv|xlsx|xls|eml)$/i.test(f.name) && !f.name.startsWith('~$'));
+    if (!supported.length) {
+      notify('未发现可解析的文件（支持 CSV / XLSX / XLS / EML，自动跳过临时文件）', 'error');
+      return;
+    }
+    setBatchParsing(true);
+    const reports: Array<{ name: string; count: number; error?: string }> = [];
+    const mergedParsed: ParsedImportRow[] = [];
+    const rules = categoryRules(data);
+    try {
+      for (const file of supported) {
+        try {
+          let rawRows: RawImportedRow[] = [];
+          if (/\.eml$/i.test(file.name)) {
+            const res = await fetch('/api/mail/parse-eml', {
+              method: 'POST',
+              headers: { 'X-File-Name': encodeURIComponent(file.name) },
+              body: await file.arrayBuffer(),
+            });
+            const json = (await res.json()) as { ok?: boolean; bill?: { rows: RawImportedRow[]; note?: string }; error?: string };
+            if (!res.ok || !json.ok) throw new Error(json.error || 'EML 解析失败');
+            rawRows = json.bill?.rows ?? [];
+            if (!rawRows.length) throw new Error(json.bill?.note || '未提取到消费明细表');
+          } else {
+            rawRows = await parseSpreadsheetToRows(file);
+          }
+          // 逐行容错解析，跳过汇总/注脚等非明细行，不因单行格式异常导致整份文件失败
+          let fileOk = 0;
+          for (const single of rawRows) {
+            try {
+              const items = parseImportedRows([single], data.settings, file.name, rules);
+              if (items.length && items[0].amountCents > 0) {
+                mergedParsed.push(...items);
+                fileOk += items.length;
+              }
+            } catch {
+              /* skip non-transaction footer/summary line */
+            }
+          }
+          if (fileOk === 0) reports.push({ name: file.name, count: 0, error: '未识别到有效明细行' });
+          else reports.push({ name: file.name, count: fileOk });
+        } catch (err) {
+          reports.push({ name: file.name, count: 0, error: err instanceof Error ? err.message : '解析失败' });
+        }
+      }
+      setFileReports(reports);
+      setSourceRows(mergedParsed);
+      setRawContent(supported.map(f => `${f.name}:${f.size}:${f.lastModified}`).join('|'));
+      setSourceName(supported.length === 1 ? supported[0].name : `批量文件（${supported.length} 个）`);
+      setDuplicatePolicy({});
+      setFileInputKey(v => v + 1);
+      const okFiles = reports.filter(r => r.count > 0).length;
+      if (mergedParsed.length > 0) {
+        notify(`批量解析完成：${okFiles}/${supported.length} 个文件成功，共提取 ${mergedParsed.length} 笔明细，请在下方确认并导入`);
+      } else {
+        notify(`未能从 ${supported.length} 个文件中提取有效明细，请查看下方逐文件提示`, 'error');
+      }
+    } finally {
+      setBatchParsing(false);
+    }
+  };
+
+  const collectDroppedFiles = async (dt: DataTransfer): Promise<File[]> => {
+    const out: File[] = [];
+    const readEntry = (entry: FileSystemEntry): Promise<void> => new Promise(resolve => {
+      if (entry.isFile) {
+        (entry as FileSystemFileEntry).file(f => { out.push(f); resolve(); }, () => resolve());
+      } else if (entry.isDirectory) {
+        const reader = (entry as FileSystemDirectoryEntry).createReader();
+        const readAll = () => {
+          reader.readEntries(async entries => {
+            if (!entries.length) { resolve(); return; }
+            for (const child of entries) await readEntry(child);
+            readAll();
+          }, () => resolve());
+        };
+        readAll();
+      } else {
+        resolve();
+      }
+    });
+    const items = Array.from(dt.items ?? []);
+    const entries = items.map(it => it.webkitGetAsEntry?.()).filter((e): e is FileSystemEntry => Boolean(e));
+    if (entries.length) {
+      for (const entry of entries) await readEntry(entry);
+      return out;
+    }
+    return Array.from(dt.files ?? []);
+  };
   const importRows = async () => {
     const kept = sourceRows.filter((_, index) => duplicatePolicy[index] ?? !duplicateIndexes.has(index));
     if (!kept.length || !cardId) { notify('请选择卡片并勾选需要保留的流水', 'error'); return; }
@@ -325,16 +452,70 @@ export function ImportPage() {
       />
     )}
     {!backup ?
-      <CardSurface><SectionHeading eyebrow="step 1" title="导入流水" description="先解析，再人工确认列和疑似重复。" />
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-brand/30 bg-brand/5 p-4">
-            <Upload size={20} className="text-brand" /><span><span className="block text-sm font-extrabold text-brand">上传 CSV / XLSX / XLS</span><span className="text-xs text-slate-400">SheetJS 本地解析，不上传服务器</span></span>
-            <input key={fileInputKey} type="file" accept=".csv,.xlsx,.xls" className="hidden" onChange={e => e.target.files?.[0] && void parseFile(e.target.files[0])} /></label>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4"><Field label="当前导入账户">
-            <select className={inputClass} value={cardId} onChange={e => { setCardId(e.target.value); setDuplicatePolicy({}); }}>
-              {spendingAccounts(data).filter(card => card.status === 'active').map(card => <option key={card.id} value={card.id}>{card.cardName} · {card.last4}</option>)}</select>
-          </Field></div>
+      <CardSurface><SectionHeading eyebrow="step 1" title="导入流水（支持批量多选 · 拖拽文件 · 整个文件夹）" description="自动兼容微信/支付宝/各银行 GBK 编码与前置说明行；先解析预览并高亮重复，再由你确认入账。" />
+        <div className="grid gap-3 lg:grid-cols-[1.6fr_1fr]">
+          <div
+            onDragOver={e => { e.preventDefault(); setDragging(true); }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={e => {
+              e.preventDefault();
+              setDragging(false);
+              void collectDroppedFiles(e.dataTransfer).then(files => parseFilesBatch(files));
+            }}
+            className={cn(
+              'flex flex-col justify-between gap-3 rounded-2xl border-2 border-dashed p-4 transition',
+              dragging ? 'border-brand bg-brand/10 shadow-inner' : 'border-brand/30 bg-brand/5 hover:border-brand/60',
+            )}
+          >
+            <div className="flex items-start gap-3">
+              <Upload size={22} className="mt-0.5 shrink-0 text-brand" />
+              <div>
+                <p className="text-sm font-extrabold text-brand">
+                  {batchParsing ? '正在批量解析账单文件…' : dragging ? '松手即可批量解析全部账单！' : '把多个账单文件或整个文件夹直接拖到这里'}
+                </p>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  支持一次拖入多个 CSV / XLSX / XLS / EML 或整个目录（自动递归扫描、自动识别 GBK 编码与微信/支付宝表头）
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-brand px-3.5 py-2 text-xs font-bold text-white hover:opacity-90">
+                <Upload size={14} />批量选择文件（多选）
+                <input key={`f-${fileInputKey}`} type="file" multiple accept=".csv,.xlsx,.xls,.eml" className="hidden"
+                  onChange={e => e.target.files?.length && void parseFilesBatch(Array.from(e.target.files))} />
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-brand/30 bg-white px-3.5 py-2 text-xs font-bold text-brand hover:bg-brand/5">
+                <FolderOpen size={14} />选择整个文件夹
+                <input
+                  key={`d-${fileInputKey}`}
+                  type="file"
+                  multiple
+                  {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                  className="hidden"
+                  onChange={e => e.target.files?.length && void parseFilesBatch(Array.from(e.target.files))}
+                />
+              </label>
+            </div>
+          </div>
+          <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50 p-4">
+            <Field label="当前导入目标账户">
+              <select className={inputClass} value={cardId} onChange={e => { setCardId(e.target.value); setDuplicatePolicy({}); }}>
+                {spendingAccounts(data).filter(card => card.status === 'active').map(card => <option key={card.id} value={card.id}>{card.cardName} · {card.last4}</option>)}
+              </select>
+            </Field>
+            <p className="mt-2 text-xs text-slate-400">下方解析出的流水将导入到此账户（支持随时切换目标卡）。</p>
+          </div>
         </div>
+        {fileReports.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
+            {fileReports.map((rep, idx) => (
+              <span key={`${rep.name}-${idx}`} className={cn('inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold', rep.count > 0 ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200')}>
+                <span>{rep.name}</span>
+                <strong>{rep.count > 0 ? `+${rep.count} 笔` : rep.error}</strong>
+              </span>
+            ))}
+          </div>
+        )}
         <div className="mt-4"><textarea className={cn(inputClass, 'min-h-36 font-mono text-xs')} value={paste} onChange={e => setPaste(e.target.value)} placeholder={'表格或 Markdown：\n| 日期 | 账期 | 商户 | 金额 | 类型 |\n| --- | --- | --- | --- | --- |\n| 2026-12-01 | 2026-12 | 示例商户 | 88.00 | 消费 |'} />
           <div className="mt-2 flex justify-end"><Button onClick={parsePaste} disabled={!paste.trim()}><WandSparkles size={16} />解析粘贴内容</Button></div></div>
       </CardSurface> : <div className="grid items-start gap-5 lg:grid-cols-2">

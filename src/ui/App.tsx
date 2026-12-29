@@ -77,9 +77,23 @@ function CardCenter() {
   </div>;
 }
 
+const MODE_STORAGE_KEY = 'spendlens.storage.mode';
+
+function readInitialMode(): StorageMode {
+  try {
+    return localStorage.getItem(MODE_STORAGE_KEY) === 'personal' ? 'personal' : 'demo';
+  } catch {
+    return 'demo';
+  }
+}
+
 export function App() {
-  const [mode, setMode] = useState<StorageMode>('demo');
+  const [mode, setModeState] = useState<StorageMode>(readInitialMode);
   const [hidden, setHidden] = useState(readPrivacy);
+  function setMode(next: StorageMode) {
+    try { localStorage.setItem(MODE_STORAGE_KEY, next); } catch { /* ignore */ }
+    setModeState(next);
+  }
   function togglePrivacy() {
     savePrivacy(!hidden);
     setHidden(!hidden);

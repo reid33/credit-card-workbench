@@ -19,3 +19,4 @@ export * from './wealthPolicy';
 export * from './tasks';
 export * from './cardValue';
 export * from './recommendation';
+export * from './copilot';

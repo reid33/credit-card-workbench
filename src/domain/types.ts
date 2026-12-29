@@ -32,10 +32,20 @@ export const CAR_CATEGORIES = { energy: '油费/充电', insurance: '车险', ma
 export type CarCategory = keyof typeof CAR_CATEGORIES;
 export interface PhysicalSubject { id: string; name: string }
 export type WorkStatus = 'pending' | 'submitted' | 'reimbursed';
+export type WorkPaymentMethod = 'cash' | 'card' | 'bank';
+export interface WorkBook {
+  id: string;
+  name: string;
+  kind: 'internal' | 'external' | 'custom';
+  description?: string;
+}
 export interface WorkLedgerEntry {
   id: string;
+  workBookId?: string;
   date: string;
   type: 'deposit' | 'reimbursement_in' | 'expense';
+  paymentMethod?: WorkPaymentMethod;
+  targetBankAccountId?: string;
   title: string;
   amountCents: number;
   status: WorkStatus | 'received';
@@ -100,6 +110,7 @@ export interface Transaction extends SpendingProfile {
   learnedRuleId?: string;
   duplicateReviewed?: boolean;
   isWorkAdvance?: boolean;
+  workBookId?: string;
   workReimbursementStatus?: WorkStatus;
   /** Funding instrument: a credit card or a bank account (disjoint IDs). */
   cardId: string;
@@ -248,6 +259,7 @@ export interface LedgerData {
   cardRewards?: CardReward[];
   investmentPolicy?: InvestmentPolicy;
   subjects?: PhysicalSubject[];
+  workBooks?: WorkBook[];
   workEntries?: WorkLedgerEntry[];
   workOpeningCents?: number;
   bankAccounts?: BankAccount[];

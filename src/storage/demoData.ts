@@ -167,6 +167,10 @@ function specialExpenses(): Transaction[] {
   // Additional December 2026 major expenses (> ¥1,000) while keeping December credit spending within statement debt + repayments
   add('2026-12-10', '星耀少儿英语课', 118000, '医疗教育', { cardId: 'card-north', beneficiary: 'child', spendingNature: 'recurring' });
   add('2026-12-14', '康宁长辈年度体检', 106000, '医疗教育', { cardId: 'card-grove', beneficiary: 'elder', spendingNature: 'essential' });
+  // Fictional "亲密付" samples in Oct/Nov 2026 so user can immediately test Copilot: "所有亲密付的，都算在老婆头上"
+  add('2026-10-18', '亲密付-星光超市', 26800, '购物', { cardId: 'card-sea', beneficiary: 'family', spendingNature: 'essential' });
+  add('2026-11-08', '亲密付-微光咖啡', 8600, '餐饮', { cardId: 'card-morning', beneficiary: 'family', spendingNature: 'occasional' });
+  add('2026-11-23', '亲密付-初雪服饰', 45900, '购物', { cardId: 'card-morning', beneficiary: 'family', spendingNature: 'occasional' });
   add('2026-11-16', '差旅住宿服务', 138000, '住宿旅行', { isWorkAdvance: true, workReimbursementStatus: 'reimbursed' });
   add('2026-12-07', '办公用品采购', 86500, '购物', { isWorkAdvance: true, workReimbursementStatus: 'submitted' });
   return rows;

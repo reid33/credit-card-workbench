@@ -49,6 +49,7 @@ export interface ParsedMailBill {
   billingMonth: string;
   cardLast4: string;
   statementTotal?: number | null;
+  creditLimit?: number | null;
   pdfAttachments: string[];
   rows: Array<RawImportedRow & { cardLast4?: string }>;
   note?: string;
@@ -266,9 +267,10 @@ export function MailBillImporter({
       const nextCards: Card[] = [...data.cards];
       let createdCards = 0;
 
-      const ensureCard = (bankName: string, rawLast4?: string): string => {
+      const ensureCard = (bankName: string, rawLast4?: string, billLimit?: number | null): string => {
         const cleanLast4 = (rawLast4 && /^\d{4}$/.test(rawLast4)) ? rawLast4 : '0000';
         const shortBank = bankName.replace(/银行$/, '');
+        const realLimitCents = billLimit && billLimit >= 100 ? Math.round(billLimit * 100) : 0;
         // 1. 先按银行 + 尾号精确匹配
         let found = nextCards.find(c =>
           c.status === 'active'
@@ -283,15 +285,20 @@ export function MailBillImporter({
         if (!found && cleanLast4 === '0000') {
           found = nextCards.find(c => c.status === 'active' && (c.bankName.includes(shortBank) || c.cardName.includes(shortBank)));
         }
-        if (found) return found.id;
+        if (found) {
+          if (realLimitCents > 0 && found.creditLimitCents === 0) {
+            found.creditLimitCents = realLimitCents;
+          }
+          return found.id;
+        }
 
         const newCard: Card = {
           id: `card-${crypto.randomUUID().slice(0, 8)}`,
           bankName,
           cardName: `${bankName}信用卡`,
           last4: cleanLast4,
-          creditLimitCents: 5000000,
-          tags: ['邮箱自动建卡'],
+          creditLimitCents: realLimitCents,
+          tags: realLimitCents > 0 ? ['邮箱自动建卡', '待补年费规则'] : ['邮箱自动建卡', '待补额度与年费'],
           status: 'active',
           themeColor: BANK_COLORS[bankName] ?? '#2157A5',
         };
@@ -311,7 +318,7 @@ export function MailBillImporter({
         for (let i = 0; i < parsed.length; i++) {
           const row = parsed[i];
           const rowLast4 = bill.rows[i]?.cardLast4 || bill.cardLast4;
-          const cardId = ensureCard(bill.bankName, rowLast4);
+          const cardId = ensureCard(bill.bankName, rowLast4, bill.creditLimit);
           const sig = merchantSignature({ ...row, cardId });
           if (seen.has(sig)) {
             skippedDuplicates++;

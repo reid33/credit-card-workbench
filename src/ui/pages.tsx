@@ -250,6 +250,7 @@ export function ImportPage() {
   const [fileInputKey, setFileInputKey] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [batchParsing, setBatchParsing] = useState(false);
+  const [pdfPassword, setPdfPassword] = useState('');
   const [fileReports, setFileReports] = useState<Array<{ name: string; count: number; error?: string }>>([]);
   const [diskHealth, setDiskHealth] = useState<LocalDiskHealth | null>(null);
   useEffect(() => { void probeLocalDisk().then(setDiskHealth); }, []);
@@ -316,9 +317,9 @@ export function ImportPage() {
   };
 
   const parseFilesBatch = async (files: File[]) => {
-    const supported = files.filter(f => /\.(csv|xlsx|xls|eml)$/i.test(f.name) && !f.name.startsWith('~$'));
+    const supported = files.filter(f => /\.(csv|xlsx|xls|eml|pdf)$/i.test(f.name) && !f.name.startsWith('~$'));
     if (!supported.length) {
-      notify('未发现可解析的文件（支持 CSV / XLSX / XLS / EML，自动跳过临时文件）', 'error');
+      notify('未发现可解析的文件（支持 CSV / XLSX / XLS / EML / PDF，自动跳过临时文件）', 'error');
       return;
     }
     setBatchParsing(true);
@@ -339,6 +340,19 @@ export function ImportPage() {
             if (!res.ok || !json.ok) throw new Error(json.error || 'EML 解析失败');
             rawRows = json.bill?.rows ?? [];
             if (!rawRows.length) throw new Error(json.bill?.note || '未提取到消费明细表');
+          } else if (/\.pdf$/i.test(file.name)) {
+            const res = await fetch('/api/mail/parse-pdf', {
+              method: 'POST',
+              headers: {
+                'X-File-Name': encodeURIComponent(file.name),
+                ...(pdfPassword ? { 'X-Pdf-Password': encodeURIComponent(pdfPassword) } : {}),
+              },
+              body: await file.arrayBuffer(),
+            });
+            const json = (await res.json()) as { ok?: boolean; bill?: { rows: RawImportedRow[]; note?: string }; error?: string };
+            if (!res.ok || !json.ok) throw new Error(json.error || 'PDF 解析失败');
+            rawRows = json.bill?.rows ?? [];
+            if (!rawRows.length) throw new Error(json.bill?.note || '未能从 PDF 提取到明细');
           } else {
             rawRows = await parseSpreadsheetToRows(file);
           }
@@ -474,14 +488,14 @@ export function ImportPage() {
                   {batchParsing ? '正在批量解析账单文件…' : dragging ? '松手即可批量解析全部账单！' : '把多个账单文件或整个文件夹直接拖到这里'}
                 </p>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  支持一次拖入多个 CSV / XLSX / XLS / EML 或整个目录（自动递归扫描、自动识别 GBK 编码与微信/支付宝表头）
+                  支持一次拖入多个 CSV / XLSX / XLS / PDF / EML 或整个目录（自动递归扫描、自动识别 GBK 编码与微信/支付宝/银行 PDF 表头）
                 </p>
               </div>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-brand px-3.5 py-2 text-xs font-bold text-white hover:opacity-90">
                 <Upload size={14} />批量选择文件（多选）
-                <input key={`f-${fileInputKey}`} type="file" multiple accept=".csv,.xlsx,.xls,.eml" className="hidden"
+                <input key={`f-${fileInputKey}`} type="file" multiple accept=".csv,.xlsx,.xls,.eml,.pdf" className="hidden"
                   onChange={e => e.target.files?.length && void parseFilesBatch(Array.from(e.target.files))} />
               </label>
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-brand/30 bg-white px-3.5 py-2 text-xs font-bold text-brand hover:bg-brand/5">
@@ -503,7 +517,9 @@ export function ImportPage() {
                 {spendingAccounts(data).filter(card => card.status === 'active').map(card => <option key={card.id} value={card.id}>{card.cardName} · {card.last4}</option>)}
               </select>
             </Field>
-            <p className="mt-2 text-xs text-slate-400">下方解析出的流水将导入到此账户（支持随时切换目标卡）。</p>
+            <Field label="PDF 解密密码（仅加密 PDF 需填写）">
+              <input className={inputClass} type="password" value={pdfPassword} onChange={e => setPdfPassword(e.target.value)} placeholder="未加密留空；加密通常为身份证后6位" />
+            </Field>
           </div>
         </div>
         {fileReports.length > 0 && (

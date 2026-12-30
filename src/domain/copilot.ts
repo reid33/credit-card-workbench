@@ -1,5 +1,3 @@
-import { analyzeAssets } from './assets';
-import { familyCashFlow } from './accounts';
 import {
   advisorQuestionInContext, answerLocalQuestion, buildLedgerBriefForAi, localAnswerFromBrief, restoreAdvisorRefs,
 } from './aiBrief';
@@ -277,7 +275,6 @@ function detectSubject(data: LedgerData, text: string): string | undefined {
 export function parseLocalCopilot(input: string, data: LedgerData, today: string): CopilotPlan {
   const trimmed = input.trim();
   const year = Number(today.slice(0, 4));
-  const month = today.slice(0, 7);
 
   // 1. Work advance transfer intent: "把办公用品划入外单位账本"
   if (/划入|划到|转入|计入/.test(trimmed) && /单位|外单位|专项账本|垫付/.test(trimmed)) {
@@ -336,8 +333,6 @@ export function parseLocalCopilot(input: string, data: LedgerData, today: string
   // 3. Query intent: "今年花在孩子和爱车上多少钱？" / "本月净消费和储蓄率是多少？"
   if (/[？?]|多少|汇总|总结|花在|净资产|储蓄率/.test(trimmed) && !/转\d|收到\d|花了\d|加油\d/.test(trimmed)) {
     const entities = analyzeEntities(data, year, 'net');
-    const cashFlow = familyCashFlow(data, month);
-    const assets = analyzeAssets(data, today);
     const highlights: Array<{ label: string; value: string }> = [];
     const mentionedPeople = entities.entities.filter(e =>
       trimmed.includes(e.name)
@@ -358,18 +353,8 @@ export function parseLocalCopilot(input: string, data: LedgerData, today: string
         highlights,
       };
     }
-    highlights.push(
-      { label: '家庭净资产', value: formatCents(assets.netWorthCents) },
-      { label: `${month} 真实收入`, value: formatCents(cashFlow.incomeCents) },
-      { label: `${month} 家庭净消费`, value: formatCents(cashFlow.expenseCents) },
-      { label: `${month} 储蓄率`, value: cashFlow.savingsRate === null ? '—' : `${(cashFlow.savingsRate * 100).toFixed(1)}%` },
-    );
-    return {
-      kind: 'query',
-      source: 'local',
-      answer: `以下是基于你本机账本实时算出的 ${month} 核心财务摘要：`,
-      highlights,
-    };
+    const answer = answerLocalQuestion(data, today, trimmed);
+    return { kind: 'query', source: 'local', answer: answer.answer, highlights: answer.highlights };
   }
 
   // 4. Default: spoken booking drafts
@@ -390,7 +375,7 @@ export async function parseCopilotCommand(
   today: string,
   config: AiEngineConfig,
 ): Promise<CopilotPlan> {
-  if (config.provider === 'local' || (config.provider === 'gemini' && !config.geminiApiKey?.trim())) {
+  if (config.allowDataBrief === false || config.provider === 'local' || (config.provider === 'gemini' && !config.geminiApiKey?.trim())) {
     return parseLocalCopilot(input, data, today);
   }
   const books = listWorkBooks(data).map(b => ({ id: b.id, name: b.name }));

@@ -120,7 +120,9 @@ describe('repayment overview', () => {
       statements: [{ ...bill, statementPeriod: '2026-11' }] };
     const result = buildRepaymentOverview(data, today);
     expect(result).toMatchObject({ totalDueCents: 14000, unbilledSpendCents: 300, urgentCount: 1,
-      cards: [{ totalDueCents: 14000, statusLabel: '预计已逾期 5 天', nextBill: { period: '2026-12' } }] });
+      cards: [{ totalDueCents: 14000, statusLabel: '预计已逾期 5 天', nextBill: { period: '2026-12' },
+        knownRemainingCents: 12500, formalNearestDueDate: '2026-12-29', formalDaysLeft: 9,
+        projectedDaysLeft: -5, projectedStatement: { balanceCents: 1500, dueDate: '2026-12-15' } }] });
     const paid = quickRepayStatement(data, card.id, result.cards[0].nextBill!, { amountCents: 1500, paidDate: today });
     expect(buildRepaymentOverview(paid, today)).toMatchObject({ totalDueCents: 12500, projectedCount: 0, urgentCount: 0 });
   });
@@ -162,7 +164,7 @@ describe('statement confirmation and payment', () => {
   it('confirms an adjusted estimate and pays it in one operation without duplicate payments or partial saves', () => {
     const data = { ...base, transactions: [tx('2026-12-04', 10000)] };
     const projection = buildRepaymentOverview(data, today).cards[0].projectedStatement!;
-    const payment = { amountCents: 10101, paidDate: today, dueDate: '2026-12-28' };
+    const payment = { balanceCents: 10101, amountCents: 10101, paidDate: today, dueDate: '2026-12-28' };
     expect(() => quickRepayStatement(data, card.id, projection, { ...payment, paidDate: 'invalid' })).toThrow(/日期/);
     const paid = quickRepayStatement(data, card.id, projection, payment);
     expect(data.statements).toHaveLength(0);
@@ -172,17 +174,30 @@ describe('statement confirmation and payment', () => {
     expect(() => quickRepayStatement(paid, card.id, projection, payment)).toThrow(/已建档/);
   });
 
-  it('settles the corrected remainder without replacing earlier payments or overriding bank snapshots', () => {
-    const partial = recordStatementPayment({ ...base, statements: [bill] }, bill.id, today, { amountCents: 500 });
-    const row = buildRepaymentOverview(partial, today).cards[0].openStatements[0];
-    const payment = { amountCents: 12001, paidDate: today };
-    const paid = quickRepayStatement(partial, card.id, row, payment);
-    expect(paid.statements[0].statementBalanceCents).toBe(12501);
-    expect(paid.repayments.map(p => p.amountCents)).toEqual([500, 12001]);
-    expect(buildRepaymentOverview(paid, today).totalDueCents).toBe(0);
-    expect(() => quickRepayStatement(paid, card.id, row, payment)).toThrow(/已变化/);
-    const snapshot = { ...partial, statements: [{ ...bill, balanceAsOf: '2026-12-19', remainingAmountAsOfCents: 12500 }] };
-    expect(() => quickRepayStatement(snapshot, card.id, row, payment)).toThrow(/快照/);
+  it('records a partial payment without correcting a formal bill, including a bank snapshot', () => {
+    for (const statement of [bill, { ...bill, balanceAsOf: '2026-12-19', remainingAmountAsOfCents: 12500 }]) {
+      const data = { ...base, statements: [statement] };
+      const row = buildRepaymentOverview(data, today).cards[0].openStatements[0];
+      const payment = { amountCents: 5000, paidDate: today };
+      const partial = quickRepayStatement(data, card.id, row, payment);
+      expect(partial.statements).toEqual([statement]);
+      expect(partial.statements[0].statementBalanceCents).toBe(12500);
+      const current = buildRepaymentOverview(partial, today).cards[0].openStatements[0];
+      expect(current).toMatchObject({ remainingCents: 7500, paymentStatus: 'partial' });
+      expect(() => quickRepayStatement(partial, card.id, row, payment)).toThrow(/已变化/);
+      expect(() => quickRepayStatement(partial, card.id, current, { ...payment, amountCents: 7501 })).toThrow(/超过/);
+      const paid = quickRepayStatement(partial, card.id, current, { ...payment, amountCents: 7500 });
+      expect(paid.repayments.map(p => p.amountCents)).toEqual([5000, 7500]);
+      expect(buildRepaymentOverview(paid, today).totalDueCents).toBe(0);
+    }
+  });
+
+  it('uses the estimated balance, not the payment amount, when documenting a partial repayment', () => {
+    const data = { ...base, transactions: [tx('2026-12-04', 12500)] };
+    const projection = buildRepaymentOverview(data, today).cards[0].projectedStatement!;
+    const partial = quickRepayStatement(data, card.id, projection, { amountCents: 5000, paidDate: today });
+    expect(partial.statements[0].statementBalanceCents).toBe(12500);
+    expect(buildRepaymentOverview(partial, today)).toMatchObject({ knownRemainingCents: 7500, projectedCount: 0 });
   });
 
   it('converts the projection once, preserves the statement ID and links a single debit for the remainder', () => {

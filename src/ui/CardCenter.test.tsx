@@ -2,9 +2,9 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { generateTasks } from '../domain';
+import { generateTasks, type LedgerData, type Transaction } from '../domain';
 import { IndexedDbRepository } from '../storage';
-import { DEMO_DATA, DEMO_TODAY } from '../storage/demoData';
+import { DEMO_DATA, DEMO_TODAY, emptyLedger } from '../storage/demoData';
 import { App } from './App';
 
 vi.mock('recharts', async original => ({ ...await original<typeof import('recharts')>(), ResponsiveContainer: () => null }));
@@ -42,33 +42,83 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it('keeps lifetime-free cards out of both banners and shows the policy in the card list and detail', async () => {
+it('shows only identity, repayment and fee headline until the user opens the card detail', async () => {
   vi.spyOn(IndexedDbRepository.prototype, 'load').mockResolvedValue({ ...DEMO_DATA, cards: [
-    { ...DEMO_DATA.cards[0], annualFeeMonth: undefined, annualFeePolicy: 'lifetime_free', tags: ['待补年费规则', '常用'] },
+    { ...DEMO_DATA.cards[0], annualFeeMonth: undefined, annualFeePolicy: 'lifetime_free',
+      tags: ['待补年费规则', '常用', '邮箱自动建卡', '后台自动建卡', '待补额度与年费'] },
     { ...DEMO_DATA.cards[1], annualFeeMonth: 1, waiverRuleText: '终身免' },
   ] });
   await act(async () => root.render(<App key="free-cards" />));
-  expect(host.textContent).not.toMatch(/年费与刷免提醒|待设年费月|待补年费规则|人工刷免进度|待补充/);
+  expect(host.textContent).not.toMatch(/年费与刷免提醒|待设年费月|自动建卡|待补|人工刷免进度|信用额度|常用|已录消费/);
   expect(host.textContent?.match(/有效期免年费 ✓/g)).toHaveLength(2);
-  expect(host.textContent).toContain('常用');
-  await click('消费记录 (', host);
+  const tile = button('星海臻享白金卡', host).closest('article')!;
+  expect(tile.textContent).toContain('已逾期 1 天');
+  expect(tile.textContent).toContain('¥1,986.00');
+  await click('登记还款', tile);
+  expect(host.querySelector('[role="dialog"]')?.textContent).toContain('默认全额，可改为部分还款');
+  await click('取消', host);
+  await click('星海臻享白金卡', tile);
   const detail = document.querySelector('[role="dialog"]')!;
+  expect(detail.textContent).toContain('信用额度');
+  expect(detail.textContent).toContain('筛选消费合计');
   expect(detail.textContent).toContain('有效期免年费 ✓');
   expect(detail.textContent).not.toMatch(/待补充|刷免规则/);
   await act(async () => host.querySelector<HTMLElement>('[aria-label="财富总览"]')!.click());
   expect(host.textContent).toContain('家庭净资产');
-  expect(host.textContent).not.toContain('年费与刷免提醒');
+  expect(host.textContent).not.toMatch(/年费与刷免提醒|自动建卡|待补年费规则|待补额度与年费/);
 });
 
-it('still warns about a conditional waiver and counts only applicable missing months', async () => {
+it('links the conditional waiver headline directly to the matching progress form without a second banner', async () => {
   vi.spyOn(IndexedDbRepository.prototype, 'load').mockResolvedValue({ ...DEMO_DATA, cards: [
     { ...DEMO_DATA.cards[0], annualFeeMonth: 1, waiverRuleText: '消费满 12 笔免年费' },
     { ...DEMO_DATA.cards[1], annualFeeMonth: undefined, waiverRuleText: '无年费' },
     { ...DEMO_DATA.cards[2], annualFeeMonth: undefined },
   ] });
   await act(async () => root.render(<App key="mixed-cards" />));
-  expect(host.textContent).toContain('1 张待设年费月');
-  expect(host.textContent).toContain('下月 · 还差 4 笔免年费');
+  expect(host.textContent).not.toMatch(/待设年费月|年费与刷免提醒/);
+  await click('还差 4 笔免年费', host);
+  expect(host.querySelector<HTMLFormElement>('form select')?.value).toBe(DEMO_DATA.cards[0].id);
+  expect(host.querySelector<HTMLInputElement>('[name="completed"]')?.value).toBe('8');
+});
+
+it('triages fees by amount and per-card interest, expands health and evidence, and preserves the complete register', async () => {
+  const card = DEMO_DATA.cards[0];
+  const tx = (id: string, type: Transaction['type'], amountCents: number, patch: Partial<Transaction> = {}): Transaction => ({
+    ...DEMO_DATA.transactions[0], id, cardId: card.id, merchant: id, type, amountCents,
+    transactionDate: '2026-12-15', statementPeriod: '2026-12', ...patch,
+  });
+  let ledger: LedgerData = { ...emptyLedger(), cards: [card, DEMO_DATA.cards[1]], transactions: [
+    tx('annual/one', 'annual_fee', 5000), tx('small', 'annual_fee', 4999), tx('returned', 'annual_fee', 88000, { feeStatus: 'refunded' }),
+    tx('first', 'interest', 1200), tx('second', 'interest', 650, { transactionDate: '2026-05-02' }),
+    tx('other', 'interest', 800, { cardId: DEMO_DATA.cards[1].id }), tx('late', 'late_fee', 2000),
+    tx('old', 'interest', 2000, { transactionDate: '2025-12-29' }), tx('installment', 'installment_fee', 320),
+    ...Array.from({ length: 5 }, (_, i) => tx(`unnamed-${i}`, 'expense', 500, { merchant: '未命名商户' })),
+  ] };
+  vi.spyOn(IndexedDbRepository.prototype, 'load').mockImplementation(async () => ledger);
+  vi.spyOn(IndexedDbRepository.prototype, 'save').mockImplementation(async next => { ledger = next; });
+  await act(async () => root.render(<App key="fees" />));
+  expect(host.textContent).not.toMatch(/异常费用跟踪台账|¥49.99|¥880.00|annual\/one|installment/);
+  expect(host.querySelectorAll('select')).toHaveLength(0);
+  expect(host.textContent).toContain('大额年费 · 1 笔 · ¥50.00');
+  expect(host.textContent).toContain('近 12 个月扣息 2 笔，合计 ¥18.50');
+  expect(host.textContent).toContain('含违约金共 ¥38.50');
+  await click('数据质量体检', host);
+  expect(host.textContent).toContain('5 笔商户缺失');
+  await click('可致电争取退回', host);
+  expect(host.querySelector('a[href$="/ledger?transaction=annual%2Fone"]')).not.toBeNull();
+  const status = host.querySelector('select')!;
+  await act(async () => { status.value = 'refunded'; status.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(ledger.transactions[0].feeStatus).toBe('refunded');
+  expect(host.textContent).not.toContain('可致电争取退回');
+  await click('连续扣息风险预警', host);
+  expect(host.querySelectorAll('select')).toHaveLength(3);
+  expect(host.textContent).toContain('2026-05-02');
+  await click('疑似小额杂费', host);
+  expect(host.textContent).toContain('¥49.99');
+  await click('展开全部原始费用流水', host);
+  expect(host.textContent).toContain('分期手续费');
+  expect(host.textContent).toContain('¥880.00');
+  expect(host.querySelectorAll('select')).toHaveLength(13);
 });
 
 it('shares the task count across the bell, card center and dashboard and resolves tasks in place', async () => {

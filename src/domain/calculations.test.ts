@@ -80,6 +80,15 @@ describe('transaction calculations', () => {
     expect(merchantSignature(a)).toBe(merchantSignature(b));
     expect(markPossibleDuplicates([a, b])).toEqual(new Set(['b']));
   });
+
+  it('distinguishes refunds from same-day purchases and defaults legacy signatures to expense', () => {
+    const expense = transaction({ id: 'purchase', merchant: ' SHOP ' });
+    const refund = transaction({ id: 'refund', merchant: 'shop', type: 'refund' });
+    const { transactionDate, cardId, merchant, amountCents } = refund;
+    expect(merchantSignature({ transactionDate, cardId, merchant, amountCents })).toBe(merchantSignature(expense));
+    expect(merchantSignature(refund)).not.toBe(merchantSignature(expense));
+    expect(markPossibleDuplicates([expense, refund, { ...refund, id: 'again' }])).toEqual(new Set(['again']));
+  });
 });
 
 describe('statements and repayment state machine', () => {

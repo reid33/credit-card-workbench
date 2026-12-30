@@ -48,12 +48,24 @@ describe('advisor ledger projection', () => {
     expect(result.answer).toContain('星海银行 星海臻享白金卡：¥1,986.00');
     expect(result.answer).toContain('云帆银行 云帆旅行卡：¥4,705.00');
     expect(result.answer).toContain('2026-11-20');
-    expect(result.highlights).toContainEqual({ label: '总待还', value: '¥6,691.00' });
+    expect(result.highlights).toContainEqual({ label: '正式待还', value: '¥6,691.00' });
     const projected = buildRepaymentOverview(data, today).projectedRemainingCents;
     expect(projected).toBeGreaterThan(0);
     expect(result.highlights).toContainEqual({ label: '预估待核对', value: formatCents(projected) });
     expect(result.actions[0].to).toBe('/cards?tab=statements');
     expect(JSON.stringify(buildLedgerBriefForAi(data, today, unpaid).brief)).not.toContain('净资产');
+  });
+
+  it('never combines the formal amount with a different, overdue projected cycle', () => {
+    const card = { ...DEMO_DATA.cards[0], billingDay: 10, dueDay: 15 };
+    const ledger: LedgerData = { ...emptyLedger(), cards: [card], statements: [{
+      id: 'formal', cardId: card.id, statementPeriod: '2026-11', dueDate: '2026-12-29',
+      statementBalanceCents: 12500, minimumPaymentCents: 0, coverageStatus: 'summary_only',
+    }], transactions: [{ ...DEMO_DATA.transactions[0], type: 'expense', cardId: card.id, transactionDate: '2026-12-04', amountCents: 1500 }] };
+    const { brief } = buildLedgerBriefForAi(ledger, '2026-12-20', unpaid);
+    expect(brief.facts).toContain('正式待还 C01：¥125.00，最近到期日 2026-12-29（还剩 9 天）。');
+    expect(brief.facts).toContain('预估待核对 C01：¥15.00，预计到期日 2026-12-15（预计已逾期 5 天）。');
+    expect(answerLocalQuestion(ledger, '2026-12-20', unpaid).answer).not.toMatch(/125\.00.*(?:12-15|逾期)/);
   });
 
   it('prioritizes the next fee month across December, distinguishes yuan from counts, and excludes archived cards', () => {
@@ -131,6 +143,23 @@ describe('advisor ledger projection', () => {
     expect(result.highlights).toContainEqual({ label: '待处理费用', value: '¥71.60' });
     expect(result.highlights).toContainEqual({ label: '扣除退回后费用', value: '¥159.60' });
     expect(answerLocalQuestion(DEMO_DATA, today, '本月异常费用').answer).toContain('利息 1 笔 ¥21.60');
+  });
+
+  it('shares the three-way fee diagnosis without sending the evidence or treating small amounts as recoverable', () => {
+    const card = DEMO_DATA.cards[0];
+    const fee = (id: string, type: Transaction['type'], amountCents: number): Transaction => ({
+      ...DEMO_DATA.transactions[0], id, type, amountCents, cardId: card.id, merchant: '原始扣费商户', transactionDate: today,
+    });
+    const data = { ...emptyLedger(), cards: [card], transactions: [
+      fee('annual-1', 'annual_fee', 4999), fee('annual-2', 'annual_fee', 5000),
+      fee('interest-1', 'interest', 100), fee('interest-2', 'interest', 200),
+    ] };
+    const { brief, topics } = buildLedgerBriefForAi(data, today, '有哪些连续扣息和短信费？');
+    expect(topics).toEqual(['fees']);
+    expect(brief.facts.join('\n')).toMatch(/未退回大额年费 1 笔，合计 ¥50.00/);
+    expect(brief.facts.join('\n')).toContain('1 笔疑似小额杂费');
+    expect(brief.facts.join('\n')).toContain('C01：近 12 个月有 2 笔利息');
+    expect(JSON.stringify(brief)).not.toMatch(/原始扣费商户|interest-1|annual-2|星海/);
   });
 
   const expense = (id: string, amountCents: number, overrides: Partial<Transaction> = {}): Transaction => ({

@@ -2,6 +2,7 @@ export * from './types';
 export * from './money';
 export * from './calculations';
 export * from './repaymentOverview';
+export * from './ledgerFacade';
 export * from './analytics';
 export * from './diagnostics';
 export * from './dataQuality';

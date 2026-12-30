@@ -6,21 +6,22 @@ import { CATEGORIES, TRANSACTION_TYPES, appendTransactions, categoryRules, getBa
 import { CategoryDialog, LedgerTools } from './CategoryTools';
 import { BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingProfile } from '../domain';
 import { WorkTransfer } from './WorkLedger';
-import { PaymentFields, QuickRepayment, RepaymentBadge } from './QuickRepayment';
+import { CardSnapshot, QuickRepayment, RepaymentBadge, RepaymentLines } from './QuickRepayment';
+import { FeeFindings } from './FeeFindings';
 import { CardEntry, NumberInput, cents, field } from './CardEntry';
 import { CollectionGuide } from './CollectionGuide';
 import { billLast4, MailBillImporter, type ParsedMailBill } from './MailBillImporter';
-import { AnnualFeeBanner, BatchCardEditorModal, CardTransactionsModal } from './CardDetailPanel';
+import { BatchCardEditorModal, CardTransactionsModal } from './CardDetailPanel';
 import {
-  buildRepaymentOverview, cardAnnualFeeHeadline, checkCents, confirmProjectedStatement, daysUntil, parseMoneyToCents,
-  parseStatementSummary, recordStatementPayment, repaymentCountdown, spendingAccounts, statementCycle, statementTransactions, validDate,
+  buildRepaymentOverview, getFinancialFacts, checkCents, confirmProjectedStatement, daysUntil, parseMoneyToCents,
+  parseStatementSummary, repaymentCountdown, spendingAccounts, statementCycle, statementTransactions, validDate,
 } from '../domain';
 import type { Card, Category, CoverageStatus, LedgerData, ProjectedStatement, RepaymentCard, Statement, StatementOverview, Transaction } from '../domain';
 import { importedReviewStatus, parseImportedRows, parseMarkdownTable, rowsToTransactions, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
 import { useLedger } from './context';
 import { usePrivacy } from './privacy';
 import { probeLocalDisk, type BackupDiff, type LocalDiskHealth } from '../storage';
-import { Badge, Button, CardIdentity, CardSurface, CoverageBadge, EmptyState, Field, Modal, Money, PaymentStatusBadge, Progress, SectionHeading, StatusBadge, TableWrap, cn, feeLabel as displayFeeLabel, formatTransactionType, inputClass } from './components';
+import { Badge, Button, CardIdentity, CardSurface, CoverageBadge, EmptyState, Field, Modal, Money, PaymentStatusBadge, SectionHeading, StatusBadge, TableWrap, cn, formatTransactionType, inputClass } from './components';
 
 const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 
@@ -36,72 +37,42 @@ function CardForm({ initial, onSave, onClose }: { initial?: Card; onSave: (state
 }
 
 export function CardsPage() {
-  const { formatCents } = usePrivacy();
-  const { data, updateData, notify } = useLedger();
+  const { data, updateData, notify, repository } = useLedger();
   const [showForm, setShowForm] = useState(false);
   const [showBatchEdit, setShowBatchEdit] = useState(false);
   const [editing, setEditing] = useState<Card>();
   const [inspecting, setInspecting] = useState<Card>();
   const [showArchived, setShowArchived] = useState(false);
-  const fees = data.transactions.filter((item) => ['annual_fee', 'interest', 'late_fee', 'installment_fee'].includes(item.type));
+  const facts = useMemo(() => getFinancialFacts(data, repository.today), [data, repository.today]);
+  const [paidStatementId, setPaidStatementId] = useState<string>();
   const saveCard = (form: CardFormState) => { const card: Card = { ...editing, id: editing?.id ?? uid('card'), bankName: form.bankName, cardName: form.cardName, last4: form.last4, creditLimitCents: Math.round(Number(form.creditLimit || 0) * 100), billingDay: Number(form.billingDay) || undefined, dueDay: Number(form.dueDay) || undefined, annualFeeMonth: Number(form.annualFeeMonth) || undefined, waiverRuleText: form.waiverRuleText || undefined, waiverManualProgress: editing?.waiverManualProgress, tags: form.tags.split(',').map((tag) => tag.trim()).filter(Boolean), status: editing?.status ?? 'active', themeColor: form.themeColor }; void updateData({ ...data, cards: editing ? data.cards.map((item) => item.id === card.id ? card : item) : [...data.cards, card] }); setShowForm(false); setEditing(undefined); notify(editing ? '卡片资料已更新' : '卡片已新增'); };
   const archive = async (card: Card) => { await updateData({ ...data, cards: data.cards.map((item) => item.id === card.id ? { ...item, status: item.status === 'archived' ? 'active' : 'archived' } : item) }); notify(card.status === 'archived' ? '卡片已恢复' : '卡片已归档，历史流水仍保留'); };
-  const visible = data.cards.filter((card) => showArchived || card.status === 'active');
+  const visible = facts.repayment.cards.filter(row => showArchived || row.card.status === 'active' || row.totalDueCents > 0);
+  const archived = showArchived ? data.cards.filter(card => card.status === 'archived' && !visible.some(row => row.card.id === card.id)) : [];
   return <div className="space-y-6">
     <SectionHeading
       eyebrow="cards & annual fees"
       title="卡片与年费管理"
-      description="点击任意一张卡片即可查看该卡近期及全部消费记录；支持一次性批量补全所有卡片的额度、还款日与年费节点。"
+      description="点击卡名查看额度、账期与消费明细。"
       action={<div className="flex flex-wrap gap-2">
-        <Button variant="soft" onClick={() => setShowBatchEdit(true)}><SlidersHorizontal size={15} />批量补全卡片信息</Button>
+        <Button variant="soft" onClick={() => setShowBatchEdit(true)}><SlidersHorizontal size={15} />批量编辑</Button>
         <Button variant="soft" onClick={() => setShowArchived((value) => !value)}>{showArchived ? '隐藏已归档' : '显示已归档'}</Button>
         <Button onClick={() => { setEditing(undefined); setShowForm(true); }}><Plus size={17} />新增卡片</Button>
       </div>}
     />
-    <AnnualFeeBanner onBatchEdit={() => setShowBatchEdit(true)} />
-    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{visible.map((card) => {
-      const fee = cardAnnualFeeHeadline(card);
-      const free = fee.status === 'lifetime_free';
-      const progress = free ? undefined : card.waiverManualProgress;
-      const tags = free ? card.tags.filter(tag => !/^待补.*年费/.test(tag)) : card.tags;
-      const cardTxs = data.transactions.filter((item) => item.cardId === card.id);
-      const expenseTxs = cardTxs.filter((item) => item.type === 'expense');
-      const systemCount = expenseTxs.length;
-      const totalExpenseCents = expenseTxs.reduce((sum, item) => sum + item.amountCents, 0);
-      return <CardSurface key={card.id} className={cn('cursor-pointer transition hover:border-brand/50 hover:shadow-md', card.status === 'archived' && 'opacity-70')}>
-        <div onClick={() => setInspecting(card)}>
-          <div className="-mx-5 -mt-5 mb-5 h-2 rounded-t-2xl" style={{ backgroundColor: card.themeColor }} />
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-xs font-bold text-slate-400">{card.bankName}</p>
-              <h3 className="mt-1 font-extrabold text-ink">{card.cardName}</h3>
-              <p className="mt-1 text-xs font-bold tracking-widest text-slate-400">•••• {card.last4}</p>
-            </div>
-            <Badge tone={card.status === 'active' ? 'green' : 'slate'}>{card.status === 'active' ? '使用中' : '已归档'}</Badge>
-          </div>
-          <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3">
-            <div><p className="text-[11px] text-slate-400">信用额度</p><p className="mt-1 text-xs font-black">{card.creditLimitCents > 0 ? formatCents(card.creditLimitCents) : '待补充'}</p></div>
-            <div><p className="text-[11px] text-slate-400">账单/还款日</p><p className="mt-1 text-xs font-black">{card.billingDay || card.dueDay ? `${card.billingDay ?? '-'} / ${card.dueDay ?? '-'}日` : '待补充'}</p></div>
-            <div><p className="text-[11px] text-slate-400">年费节点</p><p className="mt-1 text-xs font-black">{free ? fee.badge : card.annualFeeMonth ? `预计 ${card.annualFeeMonth} 月` : '待补充'}</p></div>
-          </div>
-          <div className="mt-3 flex items-center justify-between rounded-lg bg-brand/5 px-3 py-2 text-xs">
-            <span className="font-semibold text-slate-600">已录消费 {systemCount} 笔 · 合计 {formatCents(totalExpenseCents)}</span>
-            <span className="font-bold text-brand">查看明细 →</span>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-1.5">{tags.map((tag) => <Badge key={tag} tone={tag.includes('待') ? 'amber' : 'slate'}>{tag}</Badge>)}</div>
-          {progress && <div className="mt-4"><div className="mb-2 flex justify-between text-xs font-bold text-slate-500"><span>人工刷免进度</span><span>{progress.completed.toLocaleString()} / {progress.target.toLocaleString()}</span></div><Progress value={progress.completed / progress.target * 100} color="bg-mint" /><p className="mt-2 text-xs text-slate-400">系统内消费笔数参考：{systemCount} 笔（不替代人工核定）</p></div>}
-          {!free && !progress && card.waiverRuleText && <p className="mt-3 text-xs text-slate-500">刷免规则：{card.waiverRuleText}</p>}
-        </div>
-        <div className="mt-4 flex justify-between border-t border-slate-100 pt-3">
-          <Button variant="soft" className="px-2.5 py-1 text-xs" onClick={() => setInspecting(card)}>消费记录 ({cardTxs.length})</Button>
-          <div className="flex gap-1">
-            <Button variant="ghost" className="px-2 text-xs" onClick={() => { setEditing(card); setShowForm(true); }}>编辑</Button>
-            <Button variant="ghost" className="px-2 text-xs" onClick={() => void archive(card)}>{card.status === 'archived' ? '恢复' : '归档'}<Archive size={14} /></Button>
-          </div>
-        </div>
-      </CardSurface>;
-    })}</div>{!visible.length && <EmptyState title="还没有卡片" detail="添加第一张卡片，开始建立本地账本。" />}
-    <CardSurface><SectionHeading eyebrow="fee register" title="异常费用跟踪台账" description="仅跟踪真实年费、利息、违约金等费用项；状态流转后不会重复告警。" />{fees.length ? <TableWrap><table className="w-full min-w-[680px] text-left text-sm"><thead className="border-b border-slate-100 text-xs text-slate-400"><tr><th className="pb-3">费用项目</th><th className="pb-3">卡片</th><th className="pb-3">日期</th><th className="pb-3">金额</th><th className="pb-3">状态流转</th></tr></thead><tbody className="divide-y divide-slate-100">{fees.map((item) => <tr key={item.id}><td className="py-3 font-bold">{displayFeeLabel(item.type)}</td><td className="py-3"><CardIdentity card={data.cards.find((card) => card.id === item.cardId)} /></td><td className="py-3 text-slate-500">{item.transactionDate}</td><td className="py-3"><Money cents={item.amountCents} /></td><td className="py-3"><select value={item.feeStatus ?? 'discovered'} onChange={(event) => void updateData({ ...data, transactions: data.transactions.map((tx) => tx.id === item.id ? { ...tx, feeStatus: event.target.value as Transaction['feeStatus'] } : tx) })} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold"><option value="discovered">已发现</option><option value="pending_check">待核实</option><option value="resolved">已解决</option><option value="refunded">已退回</option></select></td></tr>)}</tbody></table></TableWrap> : <EmptyState title="没有异常费用" detail="导入年费、利息或违约金后，状态台账会出现在这里。" />}</CardSurface>
+    {paidStatementId && <Link className="text-sm font-bold text-brand" to={`/cards?tab=statements&statement=${encodeURIComponent(paidStatementId)}`}>核对刚登记的还款 →</Link>}
+    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      {visible.map(row => <CardSnapshot key={row.card.id} card={row.card} row={row} onInspect={() => setInspecting(row.card)} onPaid={setPaidStatementId} />)}
+      {archived.map(card => <CardSnapshot key={card.id} card={card} onInspect={() => setInspecting(card)} />)}
+    </div>
+    {!visible.length && !archived.length && <EmptyState title="还没有卡片" detail="添加第一张卡片，开始建立本地账本。" />}
+    <FeeFindings facts={facts} />
+    {!!data.cards.length && <details className="text-sm text-slate-600">
+      <summary className="cursor-pointer font-semibold">管理归档与恢复</summary>
+      <div className="mt-2 flex flex-wrap gap-2">{data.cards.map(card => <Button key={card.id} variant="secondary" onClick={() => void archive(card)}>
+        <Archive size={14} />{card.status === 'archived' ? '恢复' : '归档'} · {card.cardName} · {card.last4}
+      </Button>)}</div>
+    </details>}
     {showForm && <CardForm initial={editing} onSave={saveCard} onClose={() => { setShowForm(false); setEditing(undefined); }} />}
     {showBatchEdit && <BatchCardEditorModal onClose={() => setShowBatchEdit(false)} />}
     {inspecting && <CardTransactionsModal card={inspecting} transactions={data.transactions} onEditCard={() => { setEditing(inspecting); setShowForm(true); }} onClose={() => setInspecting(undefined)} />}
@@ -161,27 +132,6 @@ function StatementForm({ cardId, projection, close }: {
       <Field label="快照日期（可选）"><input className={inputClass} type="date" name="balanceAsOf" max={repository.today} /></Field>
       <div className="sm:col-span-2"><Field label="备注"><textarea className={inputClass} name="note" /></Field></div>
     </>}
-  </CardEntry>;
-}
-
-function PartialRepaymentForm({ row, close }: { row: StatementOverview; close: () => void }) {
-  const { data } = useLedger();
-  const { formatCents } = usePrivacy();
-  const { statement, remainingCents } = row;
-  return <CardEntry title="登记部分还款" close={close} build={form => {
-    const paidDate = field(form, 'paidDate');
-    const bankAccountId = field(form, 'bankAccountId') || undefined;
-    return recordStatementPayment(data, statement.id, paidDate, {
-      amountCents: cents(form, 'amount'), note: field(form, 'note'), bankAccountId,
-    });
-  }}>
-    <div className="rounded-xl bg-slate-50 p-3 text-sm sm:col-span-2">
-      <p className="font-bold">{cardName(data, statement.cardId)} · {statement.statementPeriod} 账单</p>
-      <p className="mt-1">当前待还 <strong>{formatCents(remainingCents)}</strong></p>
-    </div>
-    <NumberInput name="amount" label="还款金额（元）" min={0.01} />
-    <Field label="备注"><input className={inputClass} name="note" placeholder="选填" /></Field>
-    <PaymentFields />
   </CardEntry>;
 }
 
@@ -247,7 +197,6 @@ function PaymentRecords({ payments }: { payments: StatementOverview['payments'] 
 
 function FormalBill({ card, row, targeted }: { card: Card; row: StatementOverview; targeted: boolean }) {
   const { formatCents, text } = usePrivacy();
-  const [partial, setPartial] = useState(false);
   const [showFlow, setShowFlow] = useState(false);
   const { statement, payments, paidCents, remainingCents, daysLeft, paymentStatus } = row;
   return <article className={cn('space-y-3 rounded-xl border p-4', targeted ? 'border-brand/60' : 'border-slate-200')}>
@@ -269,17 +218,13 @@ function FormalBill({ card, row, targeted }: { card: Card; row: StatementOvervie
       {statement.sourceNote && <span>{text(statement.sourceNote)}</span>}
     </div>
     <div className="flex flex-wrap gap-2">
-      {remainingCents > 0 && <>
-        <QuickRepayment card={card} bill={row} />
-        <Button variant="secondary" onClick={() => setPartial(true)}>登记部分还款</Button>
-      </>}
+      {remainingCents > 0 && <QuickRepayment card={card} bill={row} />}
       <Button variant="ghost" aria-expanded={showFlow} onClick={() => setShowFlow(!showFlow)}>
         {showFlow ? '收起本期流水' : '核对本期流水'}<ChevronDown size={15} className={cn(showFlow && 'rotate-180')} />
       </Button>
     </div>
     {showFlow && <StatementFlow card={card} period={statement.statementPeriod} />}
     {payments.length > 0 && <PaymentRecords payments={payments} />}
-    {partial && <PartialRepaymentForm row={row} close={() => setPartial(false)} />}
   </article>;
 }
 
@@ -316,7 +261,7 @@ function ProjectedBill({ card, projection }: { card: Card; projection: Projected
 
 function RepaymentCardPanel({ row, selected, target }: { row: RepaymentCard; selected: boolean; target: string | null }) {
   const { formatCents } = usePrivacy();
-  const { card, openStatements, settledStatements, projectedStatement, knownRemainingCents, unbilledSpendCents } = row;
+  const { card, openStatements, settledStatements, projectedStatement, unbilledSpendCents } = row;
   const header = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(selected || !!openStatements.length || !!projectedStatement
     || settledStatements.some(bill => bill.payments.some(p => p.evidenceType === 'user_declared')));
@@ -340,17 +285,13 @@ function RepaymentCardPanel({ row, selected, target }: { row: RepaymentCard; sel
           <span>
             <span className="flex flex-wrap items-center gap-2 font-extrabold">{card.bankName} · {card.cardName} · {card.last4}
               {card.status === 'archived' && <Badge>已归档</Badge>}
-              <RepaymentBadge urgency={row.urgency} statusLabel={row.statusLabel} />
             </span>
             <span className="mt-1 block text-xs text-slate-500">
               账单日 {card.billingDay ? `${card.billingDay} 日` : '未设置'} · 还款日 {card.dueDay ? `${card.dueDay} 日` : '未设置'}
               {unbilledSpendCents > 0 && ` · 未出账消费 ${formatCents(unbilledSpendCents)}`}
             </span>
           </span>
-          <span className="text-sm font-bold tabular-nums">
-            <span className="block">待还 {formatCents(row.totalDueCents)}</span>
-            {projectedStatement && <span className="block text-xs text-slate-600">{knownRemainingCents ? '含预估' : '预估'} {formatCents(projectedStatement.balanceCents)}</span>}
-          </span>
+          <RepaymentLines row={row} />
         </span>
         <ChevronDown size={18} className={cn('shrink-0 text-slate-500 transition-transform', expanded && 'rotate-180')} />
       </button>

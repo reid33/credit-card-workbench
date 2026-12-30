@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEMO_DATA } from '../storage/demoData';
 import {
   accountBalance,
@@ -7,12 +7,26 @@ import {
   applyCopilotPlan,
   familyCashFlow,
   listWorkBooks,
+  parseCopilotCommand,
   parseLocalCopilot,
   setWorkAdvance,
   summarizeWorkLedger,
 } from './index';
 
 describe('copilot natural language & multi-book work ledger', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['gemini', 'ollama'] as const)('keeps commands and book names local when sharing is disabled (%s)', async provider => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const command = '把办公用品采购划入外单位垫付账本';
+    const plan = await parseCopilotCommand(command, DEMO_DATA, '2026-12-29', {
+      provider, allowDataBrief: false, geminiApiKey: 'unit-test-placeholder',
+    });
+    expect(plan).toEqual(parseLocalCopilot(command, DEMO_DATA, '2026-12-29'));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('parses "所有亲密付的，都算在老婆头上", learns rule and retroactively updates matching history', () => {
     const plan = parseLocalCopilot('所有亲密付的，都算在老婆头上', DEMO_DATA, '2026-12-29');
     expect(plan.kind).toBe('learn_rule');

@@ -1,137 +1,53 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bar, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { ArrowRight, ArrowUpRight, Car, CreditCard, RefreshCw, ShieldAlert, Sparkles, TrendingUp, Users } from 'lucide-react';
+import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { ArrowUpRight, Car, ChevronDown, CreditCard, RefreshCw, Sparkles, Users } from 'lucide-react';
 import {
-  BENEFICIARY_LABELS,
-  analyzeAssets,
-  analyzeEntities,
-  annualCardValues,
-  benefitStatus,
-  buildRepaymentOverview,
-  calculateMonthlyMetrics,
-  familyCashFlow,
-  generateTasks,
-  periodMonths,
-  personalExpenses,
-  sumCents,
-  valuePoints,
-  wealthAttribution,
-  type RepaymentCard,
+  analyzeEntities, cardAnnualFeeHeadline, familyCashFlow, getToday, periodMonths, SPENDING_TIERS, sumCents,
+  type FinancialFacts, type TodayItem,
 } from '../domain';
-import { Badge, CardSurface } from './components';
-import { AnimatedMoney } from './AnimatedMoney';
-import { AnnualFeeBanner } from './CardDetailPanel';
 import { probeLocalDisk } from '../storage';
+import { AnimatedMoney } from './AnimatedMoney';
+import { CardSurface, cn } from './components';
 import { useLedger } from './context';
+import { FeeEvidence } from './FeeFindings';
 import { usePrivacy } from './privacy';
-import { QuickRepayment, RepaymentBadge } from './QuickRepayment';
+import { CardSnapshot, QuickRepayment } from './QuickRepayment';
 import { TaskCenter } from './TaskCenter';
 
-const PRIORITY_DOT = { P0: '#BF3E45', P1: '#B36A12', P2: '#2157A5', P3: '#64748B' } as const;
-const PRIORITY_TONE = { P0: 'red', P1: 'amber', P2: 'blue', P3: 'slate' } as const;
-const REPAYMENT_STYLE = {
-  critical: 'border-rose-300 bg-rose-50/70 text-rose-800',
-  soon: 'border-orange-300 bg-orange-50/70 text-orange-800',
-  watch: 'border-blue-200 bg-blue-50/60 text-blue-900',
-  safe: 'border-emerald-200 bg-emerald-50/50 text-emerald-900',
-  unset: 'border-dashed border-slate-300 bg-slate-50/70 text-slate-600',
-} as const;
+type SyncStatus = {
+  enabled: boolean;
+  intervalHours: number;
+  lastMailSyncAt: string | null;
+  lastMailAdded: number;
+  staleCards: Array<{ bankName: string; cardName: string; last4: string; latestDate: string }>;
+};
 
-function RepaymentTile({ row, onPaid }: { row: RepaymentCard; onPaid: (statementId: string) => void }) {
-  const { formatCents } = usePrivacy();
-  const { card, projectedStatement, nextBill, totalDueCents, nearestDueDate, urgency } = row;
-  const dueDate = nearestDueDate ?? row.settledStatements[0]?.statement.dueDate;
-  const nextAmount = nextBill && ('statement' in nextBill ? nextBill.remainingCents : nextBill.balanceCents);
-  return <article className={`flex min-w-0 flex-col rounded-2xl border p-4 ${REPAYMENT_STYLE[urgency]}`}>
-    <div className="flex items-start justify-between gap-2">
-      <div className="min-w-0 border-l-4 pl-2.5" style={{ borderColor: card.themeColor }}>
-        <h3 className="truncate text-sm font-extrabold text-ink">{card.bankName}</h3>
-        <p className="mt-0.5 flex gap-1 text-xs text-slate-600"><span className="truncate">{card.cardName}</span>
-          <span className="shrink-0">· {card.last4}{card.status === 'archived' && ' · 已归档'}</span></p>
-      </div>
-      <RepaymentBadge urgency={urgency} statusLabel={row.statusLabel} />
-    </div>
-    <div className="mt-4 flex items-center gap-1.5 text-xs font-semibold text-slate-600">
-      {nextAmount && nextAmount !== totalDueCents ? '多期待还合计' : '本期应还'}
-      {projectedStatement && <span className="rounded border border-current px-1 text-[11px]">{row.knownRemainingCents ? '含预估' : '预估'}</span>}
-    </div>
-    <strong className="mt-1 break-all text-2xl font-black tabular-nums">{formatCents(totalDueCents)}</strong>
-    <p className="mt-1.5 text-xs tabular-nums text-slate-600">
-      账单日 {card.billingDay ? `${card.billingDay}日` : '未设置'} · 还款日 {dueDate?.slice(5) ?? (card.dueDay ? `${card.dueDay}日` : '未设置')}
-    </p>
-    {nextAmount !== undefined && nextAmount !== totalDueCents && <p className="mt-1.5 text-xs font-semibold">
-      本次按最早到期账单登记 {formatCents(nextAmount)}
-    </p>}
-    <div className="mt-auto flex gap-2 pt-4">
-      {nextBill && <QuickRepayment card={card} bill={nextBill} onPaid={onPaid} />}
-      <Link to={`/cards?tab=statements&card=${encodeURIComponent(card.id)}`}
-        className="flex flex-1 items-center justify-center whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-ink hover:border-brand hover:text-brand">
-        看账单
-      </Link>
-    </div>
-  </article>;
-}
-
-function Sparkline({ values, hidden }: { values: number[]; hidden: boolean }) {
-  if (values.length < 2) return null;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const points = values.map((v, i) => {
-    const x = (i / (values.length - 1)) * 180;
-    const y = 30 - ((v - min) / span) * 24;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(' ');
-  return (
-    <svg viewBox="0 0 180 34" className="h-9 w-44 overflow-visible" aria-hidden="true">
-      <polyline
-        fill="none"
-        stroke={hidden ? 'rgba(255,255,255,0.28)' : '#B89A62'}
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        points={points}
-      />
-    </svg>
-  );
-}
-
-export function DashboardPage() {
-  const { data, repository, tasks: contextTasks, notify, onRestored, updateData } = useLedger();
-  const { hidden, formatCents, text, moneyTick } = usePrivacy();
-  const [basis, setBasis] = useState<'net' | 'gross'>('net');
-  const [syncStatus, setSyncStatus] = useState<{
-    enabled: boolean;
-    intervalHours: number;
-    inboxDir: string;
-    lastMailSyncAt: string | null;
-    lastMailAdded: number;
-    staleCards: Array<{ bankName: string; cardName: string; last4: string; latestDate: string }>;
-  } | null>(null);
-  const [syncingNow, setSyncingNow] = useState(false);
-  const [showAllCards, setShowAllCards] = useState(false);
-  const [paidStatementId, setPaidStatementId] = useState<string>();
-
+function useMailSync() {
+  const { data, repository, notify, onRestored, updateData } = useLedger();
+  const [status, setStatus] = useState<SyncStatus>();
+  const [syncing, setSyncing] = useState(false);
   useEffect(() => {
     let alive = true;
-    void probeLocalDisk().then(async h => {
-      if (!h?.mailSync || !alive) return;
+    void probeLocalDisk().then(async health => {
+      if (!health?.mailSync || !alive) return;
       try {
         const res = await fetch('/api/sync/status', { cache: 'no-store' });
-        if (res.ok && alive) setSyncStatus(await res.json());
-      } catch { /* ignore */ }
+        if (!res.ok) return;
+        const result: SyncStatus = await res.json();
+        if (alive) setStatus(result);
+      } catch { /* The local service is optional. */ }
     });
     return () => { alive = false; };
   }, [data.transactions.length]);
 
-  async function triggerSyncNow() {
-    setSyncingNow(true);
+  async function syncNow() {
+    setSyncing(true);
     try {
       const res = await fetch('/api/sync/run', { method: 'POST' });
-      const json = (await res.json()) as { ok?: boolean; mail?: { added?: number }; inbox?: { added?: number }; status?: typeof syncStatus; error?: string };
+      const json = (await res.json()) as { ok?: boolean; mail?: { added?: number }; inbox?: { added?: number }; status?: SyncStatus; error?: string };
       if (!res.ok || !json.ok) throw new Error(json.error || '同步失败');
-      if (json.status) setSyncStatus(json.status);
+      if (json.status) setStatus(json.status);
       const added = (json.mail?.added ?? 0) + (json.inbox?.added ?? 0);
       const fresh = await repository.reload();
       if (onRestored) onRestored(fresh);
@@ -139,528 +55,219 @@ export function DashboardPage() {
       notify(added > 0 ? `自动同步完成：新增 ${added} 笔真实账单流水` : '自动同步完成：当前已是最新账单');
     } catch (err) {
       notify(err instanceof Error ? err.message : '同步失败', 'error');
-    } finally {
-      setSyncingNow(false);
-    }
+    } finally { setSyncing(false); }
   }
-  const today = repository.today;
-  const currentMonth = today.slice(0, 7);
-  const currentYear = Number(today.slice(0, 4));
+  return { status, syncing, syncNow };
+}
 
-  const tasks = useMemo(() => contextTasks ?? generateTasks(data, today), [contextTasks, data, today]);
-  const topTasks = useMemo(() => tasks.slice(0, 3), [tasks]);
-
-  const assetReport = useMemo(() => analyzeAssets(data, today), [data, today]);
-  const attribution = useMemo(() => wealthAttribution(data, currentMonth), [data, currentMonth]);
-  const monthlyDelta = attribution.openingCents === null ? null : attribution.closingCents - attribution.openingCents;
-
-  const cashFlow = useMemo(() => familyCashFlow(data, currentMonth), [data, currentMonth]);
-  const [prevMonth] = useMemo(() => periodMonths(currentMonth, 2), [currentMonth]);
-  const prevCashFlow = useMemo(() => familyCashFlow(data, prevMonth), [data, prevMonth]);
-  const monthMetrics = useMemo(() => calculateMonthlyMetrics(data, currentMonth), [data, currentMonth]);
-  const displayedExpenseCents = basis === 'net' ? monthMetrics.netCents : monthMetrics.grossConfirmedCents;
-  const displayedSurplusCents = cashFlow.incomeCents - displayedExpenseCents;
-  const displayedSavingsRate = cashFlow.incomeCents > 0 ? displayedSurplusCents / cashFlow.incomeCents : null;
-
-  const sparkValues = useMemo(() => {
-    const snaps = [...(data.netWorthSnapshots ?? [])].sort((a, b) => a.month.localeCompare(b.month)).slice(-12);
-    return snaps.map(s => s.netWorthCents);
-  }, [data.netWorthSnapshots]);
-
-  const trend12 = useMemo(() => {
-    const months = periodMonths(currentMonth, 12);
-    return months.map(m => {
-      const flow = familyCashFlow(data, m);
-      return {
-        month: `${m.slice(2, 4)}/${m.slice(5, 7)}`,
-        income: Math.round(flow.incomeCents / 100),
-        expense: Math.round(flow.expenseCents / 100),
-        surplus: Math.round(flow.surplusCents / 100),
-      };
-    });
-  }, [data, currentMonth]);
-
-  const majorExpenses = useMemo(() => {
-    const { effective } = personalExpenses(data, basis);
-    return effective
-      .filter(tx => tx.transactionDate.startsWith(currentMonth) && tx.amountCents > 100000)
-      .sort((a, b) => b.amountCents - a.amountCents)
-      .slice(0, 5);
-  }, [data, basis, currentMonth]);
-
-  const entityReport = useMemo(() => analyzeEntities(data, currentYear, basis), [data, currentYear, basis]);
-  const peopleRows = useMemo(
-    () => entityReport.entities.filter(e => !e.physical && e.amountCents > 0).sort((a, b) => b.amountCents - a.amountCents).slice(0, 4),
-    [entityReport],
-  );
-  const physicalRows = useMemo(
-    () => entityReport.entities.filter(e => e.physical && e.amountCents > 0).sort((a, b) => b.amountCents - a.amountCents),
-    [entityReport],
-  );
-  const maxEntityCents = Math.max(1, ...peopleRows.map(r => r.amountCents), ...physicalRows.map(r => r.amountCents));
-
-  const cardSummary = useMemo(() => {
-    const values = annualCardValues(data, String(currentYear), today, 'netCents', tasks);
-    const annualNetRewardCents = sumCents(values.map(v => v.netCents));
-    const expiringBenefits = (data.cardBenefits ?? []).filter(b => benefitStatus(b, today).reminder !== undefined).length;
-    const expiringPoints = (data.pointPrograms ?? []).filter(p => valuePoints(p, today).atRiskPoints > 0).length;
-    return { annualNetRewardCents, expiringCount: expiringBenefits + expiringPoints };
-  }, [data, currentYear, today, tasks]);
-
-  const overview = useMemo(() => buildRepaymentOverview(data, today), [data, today]);
-  const extraCards = Math.max(0, overview.cards.filter(row => !row.totalDueCents).length - 4);
-  const visibleCards = extraCards && !showAllCards ? overview.cards.slice(0, -extraCards) : overview.cards;
-
-  const incomeDeltaPct = prevCashFlow.incomeCents > 0
-    ? ((cashFlow.incomeCents - prevCashFlow.incomeCents) / prevCashFlow.incomeCents) * 100
-    : null;
-
-  return (
-    <div className="space-y-6">
-      {/* Row 1: Hero Net Worth (Navy Focal Point) + Today's Top 3 Tasks */}
-      <div className="grid gap-5 lg:grid-cols-12">
-        <section
-          aria-label="家庭净资产核心总览"
-          className="relative overflow-hidden rounded-2xl bg-[#101D2E] p-6 text-white shadow-sm lg:col-span-7 sm:p-7"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#B89A62]">
-                <Sparkles size={13} />
-                <span>Private Wealth Overview · {currentMonth}</span>
-              </div>
-              <h1 className="mt-2 text-sm font-medium text-slate-300">家庭净资产</h1>
-              <p className="mt-2 text-3xl font-extrabold tracking-tight tabular-nums sm:text-4xl lg:text-[42px]">
-                <AnimatedMoney cents={assetReport.netWorthCents} />
-              </p>
-              <div className="mt-3 flex flex-wrap items-center gap-2.5 text-sm">
-                {monthlyDelta !== null ? (
-                  <>
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums ${monthlyDelta >= 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'}`}>
-                      <TrendingUp size={12} />
-                      本月 {monthlyDelta >= 0 ? '+' : ''}{formatCents(monthlyDelta)}
-                    </span>
-                    <span className="text-xs text-slate-400">
-                      {hidden
-                        ? '收支结余与持仓估值共同贡献'
-                        : `收支结余 ${attribution.surplusCents >= 0 ? '+' : ''}${formatCents(attribution.surplusCents)} · 估值 ${attribution.investmentChangeCents >= 0 ? '+' : ''}${formatCents(attribution.investmentChangeCents)}`}
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-xs text-slate-400">暂无上月可比快照</span>
-                )}
-              </div>
-            </div>
-            <div className="flex flex-col items-end gap-2">
-              <Sparkline values={sparkValues} hidden={hidden} />
-              <Link to="/assets" className="inline-flex items-center gap-1 text-xs font-semibold text-slate-300 transition hover:text-white">
-                资产与配置 <ArrowRight size={13} />
-              </Link>
-            </div>
-          </div>
-
-          <div className="mt-6 grid grid-cols-3 gap-3 border-t border-white/10 pt-5">
-            <div>
-              <div className="text-[11px] font-medium text-slate-400">总资产</div>
-              <div className="mt-1 text-base font-bold tabular-nums sm:text-lg">{formatCents(assetReport.totalAssetsCents)}</div>
-            </div>
-            <div>
-              <div className="text-[11px] font-medium text-slate-400">总负债（待还）</div>
-              <div className="mt-1 text-base font-bold tabular-nums text-amber-200 sm:text-lg">{formatCents(assetReport.totalLiabilitiesCents)}</div>
-            </div>
-            <div>
-              <div className="text-[11px] font-medium text-slate-400">高流动可用现金</div>
-              <div className="mt-1 text-base font-bold tabular-nums text-emerald-300 sm:text-lg">{formatCents(assetReport.cashCents)}</div>
-            </div>
-          </div>
-        </section>
-
-        <CardSurface className="flex flex-col justify-between lg:col-span-5">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#2157A5]">Action Center</div>
-                <h2 className="mt-0.5 text-base font-extrabold text-[#152334]">今日重点待办</h2>
-              </div>
-              <TaskCenter />
-            </div>
-
-            {topTasks.length === 0 ? (
-              <div className="mt-6 rounded-xl border border-dashed border-[#E5E9EF] bg-[#F5F6F8] px-4 py-6 text-center text-sm text-[#596779]">
-                当前无高优先级风险或到期事项，财务状态稳健。
-              </div>
-            ) : (
-              <ul className="mt-4 space-y-2.5">
-                {topTasks.map(task => (
-                  <li key={task.id}>
-                    <Link
-                      to={task.targetRoute}
-                      className="group flex items-start justify-between gap-3 rounded-xl border border-[#E5E9EF] bg-[#FAFBFC] px-3.5 py-2.5 transition hover:border-[#2157A5]/40 hover:bg-white"
-                    >
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: PRIORITY_DOT[task.priority] }} />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <Badge tone={PRIORITY_TONE[task.priority]}>{task.priority}</Badge>
-                            <span className="truncate text-sm font-bold text-[#152334] group-hover:text-[#2157A5]">{text(task.title)}</span>
-                          </div>
-                          <p className="mt-0.5 truncate text-xs text-[#596779]">{text(task.reason)}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {task.amountCents !== undefined && (
-                          <span className="text-xs font-extrabold tabular-nums text-[#152334]">{formatCents(task.amountCents)}</span>
-                        )}
-                        <ArrowUpRight size={15} className="text-slate-400 transition group-hover:text-[#2157A5]" />
-                      </div>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          <div className="mt-4 flex items-center justify-between border-t border-[#E5E9EF] pt-3 text-xs text-[#596779]">
-            <span>共 {tasks.length} 项待处理事项</span>
-            <Link to="/audit" className="font-semibold text-[#2157A5] hover:underline">
-              前往账目稽核 →
-            </Link>
-          </div>
-        </CardSurface>
+function DecisionRow({ item, facts, onPaid, primary = false }: {
+  item: TodayItem; facts: FinancialFacts; onPaid: (id: string) => void; primary?: boolean;
+}) {
+  const { text } = usePrivacy();
+  const [expanded, setExpanded] = useState(false);
+  const bill = item.kind === 'formal' || item.kind === 'projected';
+  const fee = item.kind === 'interest' || item.kind === 'annual_fee';
+  const label = bill ? '查看依据' : item.kind === 'waiver' ? '更新刷免进度' : item.kind === 'stable' ? '查看账单'
+    : item.kind === 'quality' ? '核对导入列' : item.kind === 'empty' ? '去导入' : '更新账单';
+  const actionClass = cn('inline-flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-sm font-bold',
+    bill ? 'text-blue-100 hover:bg-white/10' : 'bg-white text-brand hover:bg-blue-50');
+  return <div>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="min-w-0 flex-1 basis-72">
+        <h2 className={cn('break-words font-extrabold leading-snug tabular-nums', primary ? 'text-xl sm:text-2xl' : 'text-base')}>{text(item.title)}</h2>
+        <p className="mt-1.5 text-sm leading-6 text-slate-300">{text(item.reason)}</p>
       </div>
-
-      {/* Row 1.5: Prominent Credit Card Repayment Priority Board (Color-Coded by Urgency) */}
-      <CardSurface className="border-slate-200/90 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#101D2E] text-[#B89A62]">
-              <CreditCard size={18} />
-            </span>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-extrabold text-[#152334]">信用卡还款看板</h2>
-                {overview.urgentCount > 0 ? (
-                  <Badge tone={overview.cards[0]?.urgency === 'critical' ? 'red' : 'amber'}>{overview.urgentCount} 张已逾期或 7 天内到期</Badge>
-                ) : overview.totalDueCents > 0 ? (
-                  <Badge tone={overview.cards[0]?.urgency === 'watch' ? 'blue' : 'green'}>有待还账单</Badge>
-                ) : (
-                  <Badge tone="green">本期无欠款</Badge>
-                )}
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-[#596779]">
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-rose-500" />逾期 / 今日 / 1–3 天</span>
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-orange-500" />4–7 天</span>
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-blue-500" />8–15 天</span>
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />16 天及以上 / 已还清</span>
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-400" />无欠款</span>
-              </div>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="text-right">
-              <div className="text-[11px] font-semibold text-[#596779]">本期未还款总数</div>
-              <div className="text-2xl font-black tabular-nums text-[#152334]">
-                {formatCents(overview.totalDueCents)}
-              </div>
-              {(overview.projectedCount > 0 || overview.unbilledSpendCents > 0) && (
-                <p className="mt-0.5 text-xs tabular-nums text-[#596779]">
-                  正式 {formatCents(overview.knownRemainingCents)} · 预估待核对 {formatCents(overview.projectedRemainingCents)} · 未出账 {formatCents(overview.unbilledSpendCents)}
-                </p>
-              )}
-            </div>
-            <Link
-              to={paidStatementId ? `/cards?tab=statements&statement=${encodeURIComponent(paidStatementId)}` : '/cards?tab=statements'}
-              className="inline-flex items-center gap-1 rounded-xl bg-[#101D2E] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#1a2e47]"
-            >
-              {paidStatementId ? '核对刚登记的还款' : '去还款 / 核对账单'} <ArrowRight size={14} />
-            </Link>
-          </div>
-        </div>
-
-        {overview.cards.length === 0 ? (
-          <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-center text-xs text-slate-500">
-            暂未添加信用卡，前往「数据管理」拉取邮箱账单可一键自动建卡，或在「信用卡」页手动添加。
-          </div>
-        ) : (
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {visibleCards.map(row => <RepaymentTile key={row.card.id} row={row} onPaid={setPaidStatementId} />)}
-          </div>
-        )}
-        {extraCards > 0 && <button type="button" aria-expanded={showAllCards} onClick={() => setShowAllCards(value => !value)}
-          className="mt-3 w-full rounded-xl py-2 text-sm font-bold text-brand hover:bg-slate-50">
-          {showAllCards ? '收起已还清 / 无欠款卡片' : `展开其余 ${extraCards} 张已还清 / 无欠款卡片`}
-        </button>}
-      </CardSurface>
-
-      {/* Prominent Annual Fee Reminder Strip */}
-      <AnnualFeeBanner compact />
-
-      {/* Autonomous Local Sync & Missing-Bill Reminder Bar */}
-      {syncStatus && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/50 px-4 py-3 text-xs">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 font-bold text-indigo-950">
-              <Badge tone="blue">后台自动抓账单 · 每 {syncStatus.intervalHours} 小时</Badge>
-              <span>{syncStatus.lastMailSyncAt ? `上次同步：${syncStatus.lastMailSyncAt}（+${syncStatus.lastMailAdded} 笔）` : '已就绪，将在后台静默抓取新账单'}</span>
-              <span className="text-indigo-700/80">· 收件目录：<code>{syncStatus.inboxDir}</code>（丢入 PDF/EML 自动入账）</span>
-            </div>
-            {syncStatus.staleCards.length > 0 && (
-              <p className="font-semibold text-amber-800">
-                本月待补录账单提醒：{syncStatus.staleCards.map(c => `${c.bankName} ${c.cardName} (${c.last4} · ${c.latestDate})`).join('、')}
-                {' — '}
-                <Link to="/import" className="underline">前往导入或直接丢进 inbox 文件夹 →</Link>
-              </p>
-            )}
-          </div>
-          <button
-            type="button"
-            disabled={syncingNow}
-            onClick={() => void triggerSyncNow()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-indigo-900 shadow-sm ring-1 ring-indigo-200 transition hover:bg-indigo-100/60 disabled:opacity-50"
-          >
-            <RefreshCw size={13} className={syncingNow ? 'animate-spin' : ''} />
-            {syncingNow ? '正在抓取…' : '立即同步新账单'}
-          </button>
-        </div>
-      )}
-
-      {/* Row 2: 4-Column Cash Flow Strip */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <CardSurface className="p-4 sm:p-5">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#596779]">
-            <span>本月真实收入</span>
-            {incomeDeltaPct !== null && (
-              <span className={`tabular-nums font-bold ${incomeDeltaPct >= 0 ? 'text-[#087B68]' : 'text-[#BF3E45]'}`}>
-                {incomeDeltaPct >= 0 ? '+' : ''}{incomeDeltaPct.toFixed(1)}%
-              </span>
-            )}
-          </div>
-          <p className="mt-2.5 text-2xl font-extrabold tracking-tight text-[#152334] tabular-nums">
-            {formatCents(cashFlow.incomeCents)}
-          </p>
-          <p className="mt-1.5 text-xs text-[#596779]">工资、分红与家庭赠与</p>
-        </CardSurface>
-
-        <CardSurface className="p-4 sm:p-5">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#596779]">
-            <span>{basis === 'net' ? '本月净消费' : '本月消费毛额'}</span>
-            <button
-              type="button"
-              onClick={() => setBasis(b => (b === 'net' ? 'gross' : 'net'))}
-              className="rounded-md border border-[#E5E9EF] bg-[#F5F6F8] px-2 py-0.5 text-[11px] font-semibold text-[#2157A5] transition hover:border-[#2157A5]/40"
-            >
-              切{basis === 'net' ? '毛额' : '净额'}
-            </button>
-          </div>
-          <p className="mt-2.5 text-2xl font-extrabold tracking-tight text-[#152334] tabular-nums">
-            <AnimatedMoney cents={displayedExpenseCents} />
-          </p>
-          <p className="mt-1.5 text-xs text-[#596779]">已自动剔除单位垫付</p>
-        </CardSurface>
-
-        <CardSurface className="p-4 sm:p-5">
-          <div className="text-xs font-semibold text-[#596779]">本月净结余</div>
-          <p className={`mt-2.5 text-2xl font-extrabold tracking-tight tabular-nums ${displayedSurplusCents >= 0 ? 'text-[#087B68]' : 'text-[#BF3E45]'}`}>
-            {displayedSurplusCents >= 0 ? '+' : ''}{formatCents(displayedSurplusCents)}
-          </p>
-          <p className="mt-1.5 text-xs text-[#596779]">真实收入减家庭消费</p>
-        </CardSurface>
-
-        <CardSurface className="p-4 sm:p-5">
-          <div className="text-xs font-semibold text-[#596779]">本月储蓄率</div>
-          <p className="mt-2.5 text-2xl font-extrabold tracking-tight text-[#152334] tabular-nums">
-            {displayedSavingsRate === null ? '—' : `${(displayedSavingsRate * 100).toFixed(1)}%`}
-          </p>
-          <p className="mt-1.5 text-xs text-[#596779]">
-            应急储备 {assetReport.reserveMonths === null ? '待测算' : `${assetReport.reserveMonths.toFixed(1)} 个月`}
-          </p>
-        </CardSurface>
-      </div>
-
-      {/* Row 3: 12-Month Cash Flow Trend + This Month's Major Expenses (> ¥1,000) */}
-      <div className="grid gap-5 lg:grid-cols-12">
-        <CardSurface className="lg:col-span-7">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#2157A5]">Cash Flow Trend</div>
-              <h2 className="mt-0.5 text-base font-extrabold text-[#152334]">近 12 个月收支趋势</h2>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-[#596779]">
-              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[#2157A5]" />真实收入</span>
-              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[#CBD5E1]" />家庭净消费</span>
-              <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-3.5 rounded-full bg-[#087B68]" />净结余</span>
-              <Link to="/accounts" className="font-semibold text-[#2157A5] hover:underline">
-                银行账户与收支 →
-              </Link>
-            </div>
-          </div>
-          <div className="h-60 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={trend12} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#596779' }} axisLine={false} tickLine={false} />
-                <YAxis tickFormatter={v => moneyTick(Number(v) * 100)} tick={{ fontSize: 11, fill: '#596779' }} axisLine={false} tickLine={false} width={58} />
-                <Tooltip
-                  formatter={(value: number, name: string) => [
-                    hidden ? '¥ •••••' : `¥${Number(value).toLocaleString('zh-CN')}`,
-                    name === 'income' ? '真实收入' : name === 'expense' ? '家庭净消费' : '净结余',
-                  ]}
-                  contentStyle={{ borderRadius: 12, border: '1px solid #E5E9EF', boxShadow: '0 6px 20px rgba(16,29,46,0.08)' }}
-                />
-                <Bar dataKey="income" name="income" fill="#2157A5" radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
-                <Bar dataKey="expense" name="expense" fill="#CBD5E1" radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
-                <Line type="monotone" dataKey="surplus" name="surplus" stroke="#087B68" strokeWidth={2.2} dot={false} isAnimationActive={false} />
-              </ComposedChart>
-            </ResponsiveContainer>
-          </div>
-        </CardSurface>
-
-        <CardSurface className="lg:col-span-5">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <div>
-              <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#B36A12]">Major Spending</div>
-              <h2 className="mt-0.5 text-base font-extrabold text-[#152334]">本月显著大额（&gt; ¥1,000）</h2>
-            </div>
-            <Link to="/analytics" className="text-xs font-semibold text-[#2157A5] hover:underline">
-              深度分析 →
-            </Link>
-          </div>
-          {majorExpenses.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#E5E9EF] bg-[#F5F6F8] py-10 text-center text-sm text-[#596779]">
-              本月暂无超过 ¥1,000 的已确认消费。
-            </div>
-          ) : (
-            <ul className="space-y-2.5">
-              {majorExpenses.map(tx => (
-                <li key={tx.id}>
-                  <Link
-                    to={`/ledger?transaction=${encodeURIComponent(tx.id)}`}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E9EF] bg-[#FAFBFC] px-3.5 py-2.5 transition hover:border-[#2157A5]/40 hover:bg-white"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-bold text-[#152334]">{tx.merchant}</div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[#596779]">
-                        <span>{tx.transactionDate}</span>
-                        <span>·</span>
-                        <span>{tx.category}</span>
-                        {tx.beneficiary && (
-                          <>
-                            <span>·</span>
-                            <span>{BENEFICIARY_LABELS[tx.beneficiary]}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <div className="text-sm font-extrabold text-[#152334] tabular-nums">{formatCents(tx.amountCents)}</div>
-                    </div>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardSurface>
-      </div>
-
-      {/* Row 4: Entities (People & Car) + Credit Card Concierge */}
-      <div className="grid gap-5 lg:grid-cols-12">
-        <CardSurface className="lg:col-span-7">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <div>
-              <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#2157A5]">Entities Breakdown</div>
-              <h2 className="mt-0.5 text-base font-extrabold text-[#152334]">{currentYear} 年钱花在谁身上</h2>
-            </div>
-            <Link to="/entities" className="text-xs font-semibold text-[#2157A5] hover:underline">
-              主体账本与爱车 →
-            </Link>
-          </div>
-          <div className="grid gap-5 sm:grid-cols-2">
-            <div>
-              <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-[#596779]">
-                <Users size={14} /> 家庭人物分组
-              </div>
-              <div className="space-y-3">
-                {peopleRows.map(row => (
-                  <Link key={row.id} to={`/entities?subject=${row.id}`} className="block group">
-                    <div className="flex items-center justify-between text-xs font-semibold">
-                      <span className="text-[#152334] group-hover:text-[#2157A5]">{row.name}</span>
-                      <span className="tabular-nums text-[#596779]">{formatCents(row.amountCents)}</span>
-                    </div>
-                    <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-[#F1F5F9]">
-                      <div className="h-full rounded-full bg-[#2157A5]" style={{ width: `${Math.max(6, (row.amountCents / maxEntityCents) * 100)}%` }} />
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            </div>
-            <div>
-              <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-[#596779]">
-                <Car size={14} /> 实物专项（独立口径）
-              </div>
-              <div className="space-y-3">
-                {physicalRows.length === 0 ? (
-                  <p className="text-xs text-[#596779]">暂无实物专项支出</p>
-                ) : (
-                  physicalRows.map(row => (
-                    <Link key={row.id} to={`/entities?subject=${row.id}`} className="block group">
-                      <div className="flex items-center justify-between text-xs font-semibold">
-                        <span className="text-[#152334] group-hover:text-[#2157A5]">{row.name}</span>
-                        <span className="tabular-nums text-[#596779]">{formatCents(row.amountCents)}</span>
-                      </div>
-                      <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-[#F1F5F9]">
-                        <div className="h-full rounded-full bg-[#B89A62]" style={{ width: `${Math.max(6, (row.amountCents / maxEntityCents) * 100)}%` }} />
-                      </div>
-                    </Link>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-        </CardSurface>
-
-        <CardSurface className="flex flex-col justify-between lg:col-span-5">
-          <div>
-            <div className="mb-4 flex items-center justify-between gap-2">
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#B89A62]">Card Concierge</div>
-                <h2 className="mt-0.5 text-base font-extrabold text-[#152334]">信用卡省心管家</h2>
-              </div>
-              <CreditCard size={18} className="text-[#2157A5]" />
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <div className="rounded-xl border border-[#E5E9EF] bg-[#FAFBFC] p-3">
-                <div className="text-[11px] font-semibold text-[#596779]">当前待还</div>
-                <div className="mt-1.5 text-base font-extrabold text-[#152334] tabular-nums">{formatCents(overview.totalDueCents)}</div>
-              </div>
-              <div className="rounded-xl border border-[#E5E9EF] bg-[#FAFBFC] p-3">
-                <div className="text-[11px] font-semibold text-[#596779]">本年净收益</div>
-                <div className={`mt-1.5 text-base font-extrabold tabular-nums ${cardSummary.annualNetRewardCents >= 0 ? 'text-[#087B68]' : 'text-[#BF3E45]'}`}>
-                  {cardSummary.annualNetRewardCents >= 0 ? '+' : ''}{formatCents(cardSummary.annualNetRewardCents)}
-                </div>
-              </div>
-              <div className="rounded-xl border border-[#E5E9EF] bg-[#FAFBFC] p-3">
-                <div className="text-[11px] font-semibold text-[#596779]">临期积分/权益</div>
-                <div className="mt-1.5 flex items-center gap-1 text-base font-extrabold text-[#B36A12] tabular-nums">
-                  {cardSummary.expiringCount > 0 && <ShieldAlert size={14} />}
-                  {cardSummary.expiringCount} 项
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E9EF] pt-3.5">
-            <Link to="/cards?tab=rewards" className="text-xs font-semibold text-[#596779] hover:text-[#2157A5]">
-              查看积分与权益
-            </Link>
-            <Link
-              to="/cards?tab=cashback"
-              className="inline-flex items-center gap-1 rounded-lg bg-[#101D2E] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#1a2d45]"
-            >
-              刷卡速查 <ArrowRight size={13} />
-            </Link>
-          </div>
-        </CardSurface>
+      <div className="flex flex-wrap items-center gap-2">
+        {bill && <div className="text-ink"><QuickRepayment card={item.card} bill={item.bill} onPaid={onPaid} /></div>}
+        {fee ? <button type="button" className={actionClass} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? '收起证据' : '展开扣费证据'}<ChevronDown size={15} className={cn(expanded && 'rotate-180')} />
+        </button> : <Link className={actionClass} to={item.targetRoute}>{label}<ArrowUpRight size={15} /></Link>}
       </div>
     </div>
-  );
+    {fee && expanded && <div className="mt-3">
+      {item.kind === 'interest' && <p className="mb-2 text-sm text-orange-100">
+        {facts.fees.recurringInterestRisks.find(risk => risk.cardId === item.cardId)?.suggestion}
+      </p>}
+      <FeeEvidence rows={facts.feeRows.filter(row => item.transactionIds.includes(row.id))} />
+    </div>}
+  </div>;
+}
+
+function TodayFocus({ brief, staleSources, onPaid }: {
+  brief: ReturnType<typeof getToday>; staleSources: number; onPaid: (id: string) => void;
+}) {
+  const { formatCents, text } = usePrivacy();
+  const [expanded, setExpanded] = useState(false);
+  const { secondary, overdue, projectedOverdue, facts, coverage, asOf } = brief;
+  const primary: TodayItem = staleSources && coverage.stable ? {
+    kind: 'coverage', id: 'sync', title: `${staleSources} 张卡的账单需要更新`, reason: '后台同步提示账单缺口，请先核对最新一期。', targetRoute: '/import',
+  } : brief.primary;
+  const multiple = overdue.statementCount > 1;
+  return <section aria-label="今日重点决策" className="rounded-2xl bg-gradient-to-br from-[#101D2E] to-[#1b385b] px-5 py-5 text-white shadow-sm sm:px-7 sm:py-6">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <h1 className="flex items-center gap-2 font-extrabold tracking-widest text-[#E8CC95]"><Sparkles size={16} />今日重点决策</h1>
+      <div className="flex flex-wrap items-center gap-2 text-slate-300">
+        <span>截至 {asOf}{coverage.latestDate && ` · 最新记录 ${coverage.latestDate}`}</span>
+        {primary.kind !== 'coverage' && (coverage.stale || coverage.incomplete || !!staleSources) &&
+          <Link className="font-bold text-amber-200 hover:underline" to="/import">{coverage.stale ? '数据已过期' : '账单覆盖不完整'} · 更新 →</Link>}
+      </div>
+    </div>
+    {multiple && <p className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-bold text-rose-100">
+      <span className="rounded-lg bg-rose-600 px-2 py-1 text-white">{overdue.cardCount} 张卡 · {overdue.statementCount} 期正式账单逾期</span>
+      <span>合计 {formatCents(overdue.totalCents)} · 最早到期 {overdue.earliestDueDate}</span>
+    </p>}
+    {!multiple && projectedOverdue.cardCount > 1 && <p className="mb-3 text-sm font-bold leading-6 text-amber-200">
+      {projectedOverdue.cardCount} 张卡预估账单预计已逾期 · 预计合计 {formatCents(projectedOverdue.totalCents)}（请先核对银行账单）
+    </p>}
+    <DecisionRow key={primary.id} item={primary} facts={facts} onPaid={onPaid} primary />
+    {!!secondary.length && <div className="mt-4 border-t border-white/15 pt-3">
+      <button type="button" className="flex w-full items-center gap-3 text-left text-xs text-blue-100 sm:text-sm" aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}>
+        <strong className="shrink-0">另有 {secondary.length} 项</strong>
+        <span className="min-w-0 flex-1 truncate">{!expanded && text(secondary.slice(0, 2).map(item => item.title).join('　/　'))}</span>
+        <span className="flex shrink-0 items-center gap-1 font-bold">{expanded ? '收起' : '展开全部'}<ChevronDown size={15} className={cn(expanded && 'rotate-180')} /></span>
+      </button>
+      {expanded && <ul className="mt-2 divide-y divide-white/15">{secondary.map(item => <li key={item.id} className="py-3">
+        <DecisionRow item={item} facts={facts} onPaid={onPaid} />
+      </li>)}</ul>}
+    </div>}
+  </section>;
+}
+
+function LiveNumbers({ facts }: { facts: FinancialFacts }) {
+  const { formatCents } = usePrivacy();
+  const { repayment, assets, cashFlow } = facts;
+  const numbers = [
+    { label: '家庭净资产', cents: assets.netWorthCents, to: '/assets', detail: `负债 ${formatCents(assets.totalLiabilitiesCents)}` },
+    { label: '本期待还合计（含预估）', cents: repayment.totalDueCents, to: '/cards?tab=statements',
+      detail: `正式 ${formatCents(repayment.knownRemainingCents)} · 预估待核对 ${formatCents(repayment.projectedRemainingCents)}` },
+    { label: '本月净消费', cents: cashFlow.expenseCents, to: `/analytics?month=${facts.asOf.slice(0, 7)}&view=month&basis=net`, detail: '已扣关联退款，剔除单位垫付' },
+    { label: '本月净结余', cents: cashFlow.surplusCents, to: '/accounts', detail: `真实收入 ${formatCents(cashFlow.incomeCents)}` },
+  ];
+  return <section aria-label="实时财务全景" className="surface grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-slate-100 lg:grid-cols-[1fr_1.35fr_1fr_1fr]">
+    {numbers.map(({ label, cents, to, detail }) => <Link key={label} to={to} className="min-w-0 bg-white p-4 hover:bg-slate-50 sm:p-5">
+      <h2 className="flex items-center justify-between gap-1 text-xs font-bold text-slate-600">{label}<ArrowUpRight size={14} /></h2>
+      <p className={cn('mt-2 break-all text-xl font-extrabold tracking-tight tabular-nums sm:text-2xl', cents < 0 && 'text-rose-700')}>
+        <AnimatedMoney cents={cents} />
+      </p>
+      <p className="mt-1.5 text-xs leading-5 text-slate-500">{detail}</p>
+    </Link>)}
+  </section>;
+}
+
+function CardGrid({ facts, onPaid }: { facts: FinancialFacts; onPaid: (id: string) => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const { cards } = facts.repayment;
+  const active = cards.filter(row => row.totalDueCents > 0 || row.settledStatements[0]?.statement.coverageStatus === 'missing'
+    || cardAnnualFeeHeadline(row.card).status === 'action_needed');
+  const quiet = cards.length - active.length;
+  return <section aria-label="信用卡全景" className="space-y-3">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="flex items-center gap-2 font-extrabold text-ink"><CreditCard size={18} className="text-brand" />信用卡全景</h2>
+      <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-brand">
+        {quiet > 0 && <button className="hover:underline" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? '收起' : '展开'}已还清 / 无欠款（{quiet} 张）</button>}
+        <Link to="/cards" className="hover:underline">卡片与费用诊断 →</Link>
+      </div>
+    </div>
+    {(active.length > 0 || expanded) && <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+      {(expanded ? [...active, ...cards.filter(row => !active.includes(row))] : active).map(row =>
+        <CardSnapshot key={row.card.id} card={row.card} row={row} onPaid={onPaid} />)}
+    </div>}
+    {!cards.length && <Link className="block rounded-2xl border border-dashed border-slate-300 p-4 text-center text-sm text-brand" to="/cards">添加信用卡 →</Link>}
+  </section>;
+}
+
+function Trends({ facts }: { facts: FinancialFacts }) {
+  const { data } = useLedger();
+  const { formatCents, moneyTick, text } = usePrivacy();
+  const [largeOnly, setLargeOnly] = useState(true);
+  const month = facts.asOf.slice(0, 7);
+  const year = Number(month.slice(0, 4));
+  const trend = useMemo(() => periodMonths(month, 12).map(key => {
+    const flow = key === month ? facts.cashFlow : familyCashFlow(data, key);
+    return { month: key.slice(2).replace('-', '/'), income: flow.incomeCents, expense: flow.expenseCents, surplus: flow.surplusCents };
+  }), [month, facts.cashFlow, data]);
+  const entities = useMemo(() => analyzeEntities(data, year, 'net').entities, [data, year]);
+  const distribution = entities.map(row => ({ ...row, amountCents: sumCents(row.transactions
+    .filter(tx => tx.transactionDate <= facts.asOf && (!largeOnly || tx.amountCents > SPENDING_TIERS.significant)).map(tx => tx.amountCents)) }))
+    .filter(row => row.amountCents > 0).sort((a, b) => b.amountCents - a.amountCents);
+  const max = distribution[0]?.amountCents || 1;
+  return <div className="grid gap-4 lg:grid-cols-12">
+    <CardSurface className="min-w-0 lg:col-span-7">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-extrabold text-ink">近 12 个月收支趋势</h2>
+        <Link className="text-xs font-semibold text-brand" to="/accounts">查看收支 →</Link>
+      </div>
+      <div className="my-4 flex flex-wrap gap-4 text-xs text-slate-600">
+        <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-brand" />真实收入</span>
+        <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-slate-300" />家庭净消费</span>
+        <span><i className="mr-1 inline-block h-0.5 w-3.5 align-middle bg-emerald-700" />净结余</span>
+      </div>
+      <div className="h-60 w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={trend} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+            <CartesianGrid stroke="#E5E9EF" vertical={false} strokeDasharray="3 4" />
+            <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#596779' }} axisLine={false} tickLine={false} />
+            <YAxis tickFormatter={moneyTick} tick={{ fontSize: 11, fill: '#596779' }} axisLine={false} tickLine={false} width={66} />
+            <Tooltip formatter={(value: number) => formatCents(value)} contentStyle={{ borderRadius: 12, border: '1px solid #E5E9EF' }} />
+            <Bar dataKey="income" name="真实收入" fill="#2157A5" radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
+            <Bar dataKey="expense" name="家庭净消费" fill="#CBD5E1" radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
+            <Line type="monotone" dataKey="surplus" name="净结余" stroke="#087B68" strokeWidth={2.2} dot={false} isAnimationActive={false} />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
+    </CardSurface>
+    <CardSurface className="min-w-0 lg:col-span-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-extrabold text-ink">{year} 年人物与爱车 · {largeOnly ? '大额分布' : '净消费分布'}</h2>
+        <button type="button" className="rounded-lg bg-blue-50 px-2 py-1 text-xs font-bold text-brand" onClick={() => setLargeOnly(!largeOnly)}>
+          {largeOnly ? '看全部消费' : '只看大额'}</button>
+      </div>
+      <p className="mt-2 text-xs leading-5 text-slate-500">{largeOnly && text('单笔净消费超过 ¥1,000 · ')}爱车与人物口径有重叠，请勿相加。</p>
+      <div className="mt-4 space-y-3">
+        {distribution.map(row => <Link key={row.id} to={`/entities?year=${year}&basis=net&subject=${encodeURIComponent(row.id)}`} className="group block">
+          <div className="flex items-center justify-between gap-2 text-xs font-bold group-hover:text-brand">
+            <span className="flex items-center gap-1.5">{row.physical ? <Car size={14} /> : <Users size={14} />}{text(row.name)}</span>
+            <span className="tabular-nums">{formatCents(row.amountCents)}</span>
+          </div>
+          <div className="mt-1.5 h-2 rounded-full bg-slate-100">
+            <div className={cn('h-full rounded-full transition-all', row.physical ? 'bg-[#B89A62]' : 'bg-brand')}
+              style={{ width: `${100 * row.amountCents / max}%` }} />
+          </div>
+        </Link>)}
+        {!distribution.length && <p className="rounded-xl bg-slate-50 p-5 text-center text-sm text-slate-500">暂无已确认的{largeOnly ? '大额' : '主体'}消费</p>}
+      </div>
+      <Link className="mt-4 inline-block text-xs font-bold text-brand" to={`/analytics?month=${month}&view=year&basis=net&threshold=${SPENDING_TIERS.significant}`}>查看消费分析 →</Link>
+    </CardSurface>
+  </div>;
+}
+
+export function DashboardPage() {
+  const { data, repository } = useLedger();
+  const { status, syncing, syncNow } = useMailSync();
+  const [paidStatementId, setPaidStatementId] = useState<string>();
+  const today = repository.today;
+  const brief = useMemo(() => getToday(data, today), [data, today]);
+  return <div className="space-y-5">
+    <TodayFocus brief={brief} staleSources={status?.staleCards.length ?? 0} onPaid={setPaidStatementId} />
+    {paidStatementId && <Link className="block text-sm font-bold text-brand" to={`/cards?tab=statements&statement=${encodeURIComponent(paidStatementId)}`}>
+      已登记，待银行确认 · 核对刚登记的还款 →</Link>}
+    <LiveNumbers facts={brief.facts} />
+    <CardGrid facts={brief.facts} onPaid={setPaidStatementId} />
+    <Trends facts={brief.facts} />
+    <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-slate-600">
+      <TaskCenter />
+      <Link to="/audit" className="hover:text-brand">账目稽核 →</Link>
+      <Link to="/cards?tab=rewards" className="hover:text-brand">积分与权益 →</Link>
+      <Link to="/ledger" className="hover:text-brand">全部流水 →</Link>
+      {status && <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+        <span>{status.lastMailSyncAt ? `上次同步 ${status.lastMailSyncAt}（+${status.lastMailAdded} 笔）` : '尚无同步记录'}</span>
+        {status.staleCards.length > 0 && <Link className="text-amber-800" to="/import">{status.staleCards.length} 张卡待补账单 →</Link>}
+        <button type="button" disabled={syncing} onClick={() => void syncNow()} className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-2 text-brand shadow-sm ring-1 ring-slate-200 disabled:opacity-50">
+          <RefreshCw size={13} className={cn(syncing && 'animate-spin')} />{syncing ? '正在抓取…' : '立即同步新账单'}
+        </button>
+      </div>}
+    </div>
+  </div>;
 }

@@ -1,11 +1,11 @@
 import { familyCashFlow } from './accounts';
 import { analyzeSpending, SPENDING_TIERS } from './analytics';
-import { analyzeAssets } from './assets';
 import { daysUntil, feeLabel, periodMonths } from './calculations';
 import { analyzeEntities } from './entities';
+import { getToday } from './ledgerFacade';
 import { formatCents, sumCents } from './money';
-import { buildRepaymentOverview } from './repaymentOverview';
-import { annualFeeOverview, generateTasks, waiverProgressUnit } from './tasks';
+import { repaymentCountdown } from './repaymentOverview';
+import { waiverProgressUnit } from './tasks';
 import { BENEFICIARY_LABELS, CATEGORIES, type LedgerData } from './types';
 import { listWorkBooks, summarizeWorkLedger } from './workLedger';
 
@@ -23,7 +23,7 @@ function topicsFor(question: string): Topic[] {
   const topics: Topic[] = [];
   if (/待还|未还|没(?:有)?还|未偿|要还|需还|先还|还款|还清|还完|还了没|还多少|欠款|还欠|账单|逾期|未出账|预估待核对/.test(question)
     || (/到期/.test(question) && !/年费/.test(question))) topics.push('repayment');
-  const fees = /利息|罚息|违约金|滞纳金|手续费|异常费|费用异常|收费|已扣.*年费|扣了.*年费|年费.*(?:异常|退回|退款|已扣)/.test(question);
+  const fees = /利息|扣息|罚息|违约金|滞纳金|手续费|异常费|费用异常|收费|短信费|小额杂费|已扣.*年费|扣了.*年费|年费.*(?:异常|退回|退款|已扣)/.test(question);
   if (/刷免|免年费|差几笔|差多少笔|年费月|快扣年费/.test(question) || (!fees && /年费/.test(question))) topics.push('annual_fee');
   if (fees || /异常|费用汇总|异常扣款/.test(question)) topics.push('fees');
   if (/单位|垫付|报销|备用金|专项账本/.test(question)) topics.push('work');
@@ -84,6 +84,7 @@ export function restoreAdvisorRefs(text: string, cardRefMap: Record<string, stri
 export function buildLedgerBriefForAi(data: LedgerData, today: string, question: string) {
   const topics = topicsFor(question);
   const overview = topics.includes('overview');
+  const { facts: ledger, coverage, primary, secondary } = getToday(data, today);
   const { month, year, monthly, annual } = reportPeriod(today, question);
   const cardRefMap: Record<string, string> = {};
   const refs = new Map(data.cards.map((card, i) => {
@@ -101,36 +102,43 @@ export function buildLedgerBriefForAi(data: LedgerData, today: string, question:
   }
 
   if (overview || topics.includes('repayment')) {
-    const report = buildRepaymentOverview(data, today);
+    const report = ledger.repayment;
     const open = report.cards.filter(row => row.knownRemainingCents > 0);
     const known = formatCents(report.knownRemainingCents);
     const projected = formatCents(report.projectedRemainingCents);
-    facts.push(`正式账单有 ${open.length} 张卡未还清，总待还 ${known}。另有 ${report.projectedCount} 张卡预估待核对 ${projected}，不计入待还。`);
-    metric('总待还', known);
+    facts.push(`正式账单有 ${open.length} 张卡未还清，正式账单总待还 ${known}。另有 ${report.projectedCount} 张卡预估待核对 ${projected}。本期待还合计（含预估）${formatCents(report.totalDueCents)}。`);
+    metric('正式待还', known);
     metric('预估待核对', projected);
+    if (coverage.empty) facts.push('账本为空，请先导入银行账单。');
+    else if (coverage.stale || coverage.incomplete) facts.push('账单数据过期或覆盖不完整，以上仅为已知范围，请更新核对。');
     if (!overview) {
       metric('未还清卡片', `${open.length} 张`);
       for (const row of open) {
-        const due = row.nearestDueDate?.slice(0, 10);
-        const deadline = due && /^\d{4}-\d{2}-\d{2}$/.test(due) ? `，最近到期日 ${due}` : '';
-        facts.push(`${refs.get(row.card.id)}：${formatCents(row.knownRemainingCents)}${deadline}（${row.statusLabel}）。`);
+        const due = row.formalNearestDueDate;
+        const deadline = due && /^\d{4}-\d{2}-\d{2}$/.test(due)
+          ? `，最近到期日 ${due}（${repaymentCountdown(row.formalDaysLeft).statusLabel}）` : '';
+        const nearest = row.openStatements.length > 1 ? `，其中最近一期 ${formatCents(row.openStatements[0].remainingCents)}` : '';
+        facts.push(`正式待还 ${refs.get(row.card.id)}：${formatCents(row.knownRemainingCents)}${nearest}${deadline}。`);
       }
-      const estimates = report.cards.flatMap(row => row.projectedStatement
-        ? [`${refs.get(row.card.id)} ${formatCents(row.projectedStatement.balanceCents)}`] : []);
-      if (estimates.length) facts.push(`待核对：${estimates.join('、')}。`);
+      for (const row of report.cards) {
+        const estimate = row.projectedStatement;
+        if (!estimate) continue;
+        facts.push(`预估待核对 ${refs.get(row.card.id)}：${formatCents(estimate.balanceCents)}，预计到期日 ${estimate.dueDate}（${repaymentCountdown(row.projectedDaysLeft, true).statusLabel}）。`);
+      }
       metric('未出账消费', formatCents(report.unbilledSpendCents));
     }
     route('查看账单与还款', '/cards?tab=statements');
   }
 
   if (overview || topics.includes('annual_fee')) {
-    const tasks = generateTasks(data, today);
-    const reminders = new Set(tasks.filter(item => item.id.startsWith('waiver:')).map(item => item.cardIds?.[0]));
-    const calendar = annualFeeOverview(data.cards, today);
+    const reminders = new Set(ledger.waiverReminders.map(item => item.cardIds?.[0]));
+    const calendar = ledger.annualFees;
     const unset = calendar.unset.length;
     if (overview) {
-      const urgent = tasks.filter(task => task.priority === 'P0' || task.priority === 'P1').length;
+      const urgent = ['stable', 'empty', 'coverage'].includes(primary.kind) ? 0 : secondary.length + 1;
       facts.push(`当前有 ${urgent} 项高优先级待办，其中刷免提醒 ${reminders.size} 项。`);
+      const critical = ledger.dataQuality.filter(issue => issue.severity === 'critical').length;
+      if (critical) facts.push(`有 ${critical} 项严重数据质量问题，请检查账单导入列。`);
     } else {
       const soon = calendar.urgent.length;
       facts.push(`本月或下月预计到年费月的有 ${soon} 张卡。刷免按人工进度核算，实际扣费以银行为准。`);
@@ -172,7 +180,7 @@ export function buildLedgerBriefForAi(data: LedgerData, today: string, question:
     const recent = !monthly && !annual && /最近|近期/.test(question);
     const period = monthly ? month : annual ? year : '';
     const types = ['interest', 'late_fee', 'annual_fee', 'installment_fee'] as const;
-    const rows = data.transactions.filter(row => types.some(type => row.type === type) && row.transactionDate <= today
+    const rows = ledger.feeRows.filter(row => row.transactionDate <= today
       && row.transactionDate.startsWith(period) && (!recent || daysUntil(row.transactionDate, today) < 90));
     const total = (items: typeof rows) => sumCents(items.map(item => item.amountCents));
     const unresolved = rows.filter(row => !row.feeStatus || row.feeStatus === 'discovered' || row.feeStatus === 'pending_check');
@@ -190,6 +198,16 @@ export function buildLedgerBriefForAi(data: LedgerData, today: string, question:
       facts.push(`${feeLabel(type)} ${group.length} 笔 ${formatCents(total(group))}，${status}。`);
     }
     route('核对异常费用', '/cards');
+  }
+
+  if (overview || (topics.includes('fees') && !monthly && !annual && !/最近|近期/.test(question))) {
+    const { recoverableAnnualFees, suspectedMiscFees, recurringInterestRisks } = ledger.fees;
+    if (recoverableAnnualFees.length) {
+      const amount = sumCents(recoverableAnnualFees.map(row => row.amountCents));
+      facts.push(`未退回大额年费 ${recoverableAnnualFees.length} 笔，合计 ${formatCents(amount)}，可致电银行核对能否退回。`);
+    }
+    if (suspectedMiscFees.length) facts.push(`另有 ${suspectedMiscFees.length} 笔疑似小额杂费，请核对原文，不计入大额年费。`);
+    for (const risk of recurringInterestRisks) facts.push(`${refs.get(risk.cardId) ?? '未关联卡片'}：${risk.diagnosis}`);
   }
 
   if (topics.includes('spending')) {
@@ -232,9 +250,9 @@ export function buildLedgerBriefForAi(data: LedgerData, today: string, question:
   }
 
   if (overview || topics.includes('assets')) {
-    const assets = analyzeAssets(data, today.slice(0, 7));
+    const assets = ledger.assets;
     const period = annual && !monthly ? year : month;
-    const flow = familyCashFlow(data, period);
+    const flow = period === today.slice(0, 7) ? ledger.cashFlow : familyCashFlow(data, period);
     const rate = flow.savingsRate === null ? '暂无收入，无法计算' : `${(flow.savingsRate * 100).toFixed(1)}%`;
     facts.push(`当前家庭净资产 ${formatCents(assets.netWorthCents)}，总资产 ${formatCents(assets.totalAssetsCents)}，负债 ${formatCents(assets.totalLiabilitiesCents)}。`);
     facts.push(`${period} 真实收入 ${formatCents(flow.incomeCents)}，家庭净消费 ${formatCents(flow.expenseCents)}，结余 ${formatCents(flow.surplusCents)}，储蓄率：${rate}。`);

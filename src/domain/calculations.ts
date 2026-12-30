@@ -152,8 +152,8 @@ export function calculateCoverageForPeriod(statements: Statement[], period: stri
   return calculateCoverage(statements.filter((statement) => statement.statementPeriod === period));
 }
 
-export function merchantSignature(transaction: Pick<Transaction, 'transactionDate' | 'cardId' | 'merchant' | 'amountCents'>): string {
-  return [transaction.transactionDate, transaction.cardId, transaction.merchant.trim().toLowerCase(), transaction.amountCents].join('|');
+export function merchantSignature(transaction: Pick<Transaction, 'transactionDate' | 'cardId' | 'merchant' | 'amountCents'> & { type?: Transaction['type'] }): string {
+  return [transaction.transactionDate, transaction.cardId, transaction.merchant.trim().toLowerCase(), transaction.amountCents, transaction.type ?? 'expense'].join('|');
 }
 
 export function markPossibleDuplicates(transactions: Transaction[]): Set<string> {

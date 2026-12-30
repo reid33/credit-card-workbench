@@ -8,8 +8,8 @@ import {
   analyzeEntities,
   annualCardValues,
   benefitStatus,
+  buildRepaymentOverview,
   calculateMonthlyMetrics,
-  calculateStatementRemaining,
   familyCashFlow,
   generateTasks,
   periodMonths,
@@ -28,6 +28,13 @@ import { TaskCenter } from './TaskCenter';
 
 const PRIORITY_DOT = { P0: '#BF3E45', P1: '#B36A12', P2: '#2157A5', P3: '#64748B' } as const;
 const PRIORITY_TONE = { P0: 'red', P1: 'amber', P2: 'blue', P3: 'slate' } as const;
+const REPAYMENT_STYLE = {
+  critical: ['red', 'border-rose-400 bg-rose-50/90 hover:border-rose-500'],
+  soon: ['amber', 'border-amber-400 bg-amber-50/85 hover:border-amber-500'],
+  watch: ['blue', 'border-sky-300 bg-sky-50/75 hover:border-sky-400'],
+  safe: ['green', 'border-emerald-200 bg-emerald-50/45 hover:border-emerald-300'],
+  unset: ['slate', 'border-dashed border-slate-300 bg-slate-50/70 hover:border-slate-400'],
+} as const;
 
 function Sparkline({ values, hidden }: { values: number[]; hidden: boolean }) {
   if (values.length < 2) return null;
@@ -155,69 +162,14 @@ export function DashboardPage() {
   const maxEntityCents = Math.max(1, ...peopleRows.map(r => r.amountCents), ...physicalRows.map(r => r.amountCents));
 
   const cardSummary = useMemo(() => {
-    const due30Cents = sumCents(
-      data.statements.map(s => calculateStatementRemaining(s, data.repayments)),
-    );
     const values = annualCardValues(data, String(currentYear), today, 'netCents', tasks);
     const annualNetRewardCents = sumCents(values.map(v => v.netCents));
     const expiringBenefits = (data.cardBenefits ?? []).filter(b => benefitStatus(b, today).reminder !== undefined).length;
     const expiringPoints = (data.pointPrograms ?? []).filter(p => valuePoints(p, today).atRiskPoints > 0).length;
-    return { due30Cents, annualNetRewardCents, expiringCount: expiringBenefits + expiringPoints };
+    return { annualNetRewardCents, expiringCount: expiringBenefits + expiringPoints };
   }, [data, currentYear, today, tasks]);
 
-  const repaymentBoard = useMemo(() => {
-    const todayDate = new Date(`${today}T00:00:00`);
-    const dayDiff = (iso: string) => Math.round((new Date(`${iso}T00:00:00`).getTime() - todayDate.getTime()) / 86400000);
-    const nextDueFromDay = (dueDay: number) => {
-      const y = todayDate.getFullYear();
-      const m = todayDate.getMonth();
-      const clampDay = (year: number, monthIdx: number, day: number) => {
-        const maxD = new Date(year, monthIdx + 1, 0).getDate();
-        return new Date(year, monthIdx, Math.min(day, maxD));
-      };
-      let target = clampDay(y, m, dueDay);
-      if (target < todayDate) target = clampDay(y, m + 1, dueDay);
-      return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`;
-    };
-
-    const activeCards = data.cards.filter(c => c.status === 'active');
-    const items = activeCards.map(card => {
-      const openStatements = data.statements
-        .filter(s => s.cardId === card.id)
-        .map(s => ({ statement: s, remainingCents: calculateStatementRemaining(s, data.repayments) }))
-        .filter(row => row.remainingCents > 0)
-        .sort((a, b) => a.statement.dueDate.localeCompare(b.statement.dueDate));
-      const remainingCents = sumCents(openStatements.map(r => r.remainingCents));
-      const nearestDueDate = openStatements[0]?.statement.dueDate ?? (card.dueDay ? nextDueFromDay(card.dueDay) : undefined);
-      const daysLeft = nearestDueDate ? dayDiff(nearestDueDate) : null;
-      const monthSpendCents = sumCents(
-        data.transactions
-          .filter(t => t.cardId === card.id && t.type === 'expense' && t.transactionDate.startsWith(currentMonth))
-          .map(t => t.amountCents),
-      );
-      return {
-        card,
-        remainingCents,
-        monthSpendCents,
-        hasStatement: openStatements.length > 0,
-        nearestDueDate,
-        daysLeft,
-      };
-    });
-
-    items.sort((a, b) => {
-      if ((a.remainingCents > 0) !== (b.remainingCents > 0)) return a.remainingCents > 0 ? -1 : 1;
-      if (a.daysLeft !== null && b.daysLeft !== null && a.daysLeft !== b.daysLeft) return a.daysLeft - b.daysLeft;
-      if (a.daysLeft !== null && b.daysLeft === null) return -1;
-      if (a.daysLeft === null && b.daysLeft !== null) return 1;
-      return b.monthSpendCents - a.monthSpendCents;
-    });
-
-    const totalRemainingCents = sumCents(items.map(i => i.remainingCents));
-    const totalMonthSpendCents = sumCents(items.map(i => i.monthSpendCents));
-    const urgentCount = items.filter(i => i.remainingCents > 0 && i.daysLeft !== null && i.daysLeft <= 5).length;
-    return { items, totalRemainingCents, totalMonthSpendCents, urgentCount };
-  }, [data.cards, data.statements, data.repayments, data.transactions, today, currentMonth]);
+  const overview = useMemo(() => buildRepaymentOverview(data, today), [data, today]);
 
   const incomeDeltaPct = prevCashFlow.incomeCents > 0
     ? ((cashFlow.incomeCents - prevCashFlow.incomeCents) / prevCashFlow.incomeCents) * 100
@@ -347,30 +299,38 @@ export function DashboardPage() {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-extrabold text-[#152334]">信用卡还款看板</h2>
-                {repaymentBoard.urgentCount > 0 ? (
-                  <Badge tone="red">{repaymentBoard.urgentCount} 张 5 天内到期</Badge>
-                ) : repaymentBoard.totalRemainingCents > 0 ? (
+                {overview.urgentCount > 0 ? (
+                  <Badge tone="red">{overview.urgentCount} 张已逾期或 5 天内到期</Badge>
+                ) : overview.knownRemainingCents > 0 ? (
                   <Badge tone="amber">有待还账单</Badge>
+                ) : overview.projectedCount > 0 ? (
+                  <Badge tone="blue">有预估待核对</Badge>
                 ) : (
-                  <Badge tone="green">当前无逾期账单</Badge>
+                  <Badge tone="green">本期无欠款</Badge>
                 )}
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-[#596779]">
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-rose-500" />≤3天/逾期 紧急</span>
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" />4–7天 较紧</span>
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-sky-500" />8–15天 关注</span>
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />&gt;15天 充裕</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-rose-500" />逾期 / 今日</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" />1–5 天</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-sky-500" />6–10 天 / 待核对</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />充裕 / 已还清</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-400" />无欠款</span>
               </div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-4">
             <div className="text-right">
-              <div className="text-[11px] font-semibold text-[#596779]">
-                {repaymentBoard.totalRemainingCents > 0 ? '账单剩余待还合计' : `${currentMonth} 各卡刷卡参考合计`}
-              </div>
+              <div className="text-[11px] font-semibold text-[#596779]">本期未还款总数</div>
               <div className="text-xl font-black tabular-nums text-[#152334]">
-                {formatCents(repaymentBoard.totalRemainingCents > 0 ? repaymentBoard.totalRemainingCents : repaymentBoard.totalMonthSpendCents)}
+                {formatCents(overview.knownRemainingCents)}
               </div>
+              {(overview.projectedCount > 0 || overview.unbilledSpendCents > 0) && (
+                <p className="mt-0.5 text-xs tabular-nums text-[#596779]">
+                  {overview.projectedCount > 0 && `另有 ${overview.projectedCount} 张预估待核对 ${formatCents(overview.projectedRemainingCents)}`}
+                  {overview.projectedCount > 0 && overview.unbilledSpendCents > 0 && ' · '}
+                  {overview.unbilledSpendCents > 0 && `未出账 ${formatCents(overview.unbilledSpendCents)}`}
+                </p>
+              )}
             </div>
             <Link
               to="/cards?tab=statements"
@@ -381,54 +341,39 @@ export function DashboardPage() {
           </div>
         </div>
 
-        {repaymentBoard.items.length === 0 ? (
+        {overview.cards.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-center text-xs text-slate-500">
             暂未添加信用卡，前往「数据管理」拉取邮箱账单可一键自动建卡，或在「信用卡」页手动添加。
           </div>
         ) : (
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {repaymentBoard.items.slice(0, 12).map(({ card, remainingCents, monthSpendCents, hasStatement, nearestDueDate, daysLeft }) => {
-              const urgency = daysLeft === null ? 'unset'
-                : daysLeft <= 3 ? 'critical'
-                : daysLeft <= 7 ? 'soon'
-                : daysLeft <= 15 ? 'watch'
-                : 'safe';
-              const cardStyles = {
-                critical: 'border-rose-400 bg-rose-50/90 hover:border-rose-500',
-                soon: 'border-amber-400 bg-amber-50/85 hover:border-amber-500',
-                watch: 'border-sky-300 bg-sky-50/75 hover:border-sky-400',
-                safe: 'border-emerald-200 bg-emerald-50/45 hover:border-emerald-300',
-                unset: 'border-dashed border-slate-300 bg-slate-50/70 hover:border-slate-400',
-              }[urgency];
-              const badgeTone = urgency === 'critical' ? 'red'
-                : urgency === 'soon' ? 'amber'
-                : urgency === 'watch' ? 'blue'
-                : urgency === 'safe' ? 'green'
-                : 'slate';
-              const dueText = daysLeft === null ? '待设还款日'
-                : daysLeft < 0 && remainingCents > 0 ? `已逾期 ${-daysLeft} 天`
-                : daysLeft === 0 ? '今日到期'
-                : `${daysLeft} 天后 (${nearestDueDate?.slice(5)})`;
+            {overview.cards.map(({ card, knownRemainingCents, projectedStatement, nearestDueDate, daysLeft, urgency, statusLabel }) => {
+              const [badgeTone, cardStyles] = REPAYMENT_STYLE[urgency];
+              const hasDebt = knownRemainingCents > 0;
+              const dueText = hasDebt && daysLeft !== null && daysLeft > 0 ? `${daysLeft} 天后到期` : statusLabel;
               return (
                 <Link
                   key={card.id}
-                  to={hasStatement ? '/cards?tab=statements' : '/cards'}
+                  to={`/cards?tab=statements&card=${encodeURIComponent(card.id)}`}
                   className={`group relative flex flex-col justify-between rounded-xl border p-3.5 transition hover:shadow-sm ${cardStyles}`}
                 >
                   <span className="absolute inset-y-3 left-0 w-1.5 rounded-r-full" style={{ backgroundColor: card.themeColor }} />
                   <div className="flex items-start justify-between gap-2 pl-2.5">
                     <div className="min-w-0">
                       <p className="truncate text-xs font-extrabold text-[#152334] group-hover:text-[#2157A5]">{card.bankName}</p>
-                      <p className="truncate text-[11px] text-[#596779]">{card.cardName} · {card.last4}</p>
+                      <p className="truncate text-[11px] text-[#596779]">{card.cardName} · {card.last4}{card.status === 'archived' && ' · 已归档'}</p>
                     </div>
                     <Badge tone={badgeTone}>{dueText}</Badge>
                   </div>
                   <div className="mt-3 flex items-baseline justify-between border-t border-black/5 pt-2 pl-2.5">
-                    <span className="text-[11px] text-[#596779]">{hasStatement ? '本期剩余待还' : '本月刷卡参考'}</span>
+                    <span className="text-[11px] text-[#596779]">
+                      {hasDebt ? '正式待还' : projectedStatement ? '预估待还' : '本期待还'}{nearestDueDate && ` · ${nearestDueDate.slice(5)} 到期`}
+                    </span>
                     <strong className={`text-sm font-black tabular-nums ${urgency === 'critical' ? 'text-rose-700' : urgency === 'soon' ? 'text-amber-800' : 'text-[#152334]'}`}>
-                      {formatCents(hasStatement ? remainingCents : monthSpendCents)}
+                      {formatCents(hasDebt ? knownRemainingCents : projectedStatement?.balanceCents ?? 0)}
                     </strong>
                   </div>
+                  {hasDebt && projectedStatement && <p className="mt-1 pl-2.5 text-xs text-sky-700">另有预估待核对 {formatCents(projectedStatement.balanceCents)}</p>}
                 </Link>
               );
             })}
@@ -674,7 +619,7 @@ export function DashboardPage() {
             <div className="grid grid-cols-3 gap-3">
               <div className="rounded-xl border border-[#E5E9EF] bg-[#FAFBFC] p-3">
                 <div className="text-[11px] font-semibold text-[#596779]">当前待还</div>
-                <div className="mt-1.5 text-base font-extrabold text-[#152334] tabular-nums">{formatCents(cardSummary.due30Cents)}</div>
+                <div className="mt-1.5 text-base font-extrabold text-[#152334] tabular-nums">{formatCents(overview.knownRemainingCents)}</div>
               </div>
               <div className="rounded-xl border border-[#E5E9EF] bg-[#FAFBFC] p-3">
                 <div className="text-[11px] font-semibold text-[#596779]">本年净收益</div>

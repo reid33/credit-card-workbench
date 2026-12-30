@@ -1,6 +1,7 @@
 export * from './types';
 export * from './money';
 export * from './calculations';
+export * from './repaymentOverview';
 export * from './analytics';
 export * from './diagnostics';
 export * from './assets';

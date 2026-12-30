@@ -1,25 +1,27 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { Archive, Check, Download, FileSpreadsheet, Filter, FolderOpen, Link2, Plus, RefreshCw, Save, Search, SlidersHorizontal, Trash2, Upload, WandSparkles } from 'lucide-react';
+import { Archive, Check, ChevronDown, Download, FileSpreadsheet, Filter, FolderOpen, Link2, Plus, RefreshCw, Save, Search, SlidersHorizontal, Trash2, Upload, WandSparkles } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { CATEGORIES, TRANSACTION_TYPES, appendTransactions, calculateStatementPaymentStatus, calculateStatementRemaining, categoryRules, getBatchRevocationDependencies, isConfirmedExpense, markPossibleDuplicates, merchantSignature, needsCategory, validateRefundAllocation } from '../domain';
+import { CATEGORIES, TRANSACTION_TYPES, appendTransactions, categoryRules, getBatchRevocationDependencies, isConfirmedExpense, markPossibleDuplicates, merchantSignature, needsCategory, validateRefundAllocation } from '../domain';
 import { CategoryDialog, LedgerTools } from './CategoryTools';
 import { BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingProfile } from '../domain';
 import { WorkTransfer } from './WorkLedger';
 import { BankOptions } from './QuickBooking';
+import { CardEntry, NumberInput, cents, field } from './CardEntry';
 import { CollectionGuide } from './CollectionGuide';
 import { MailBillImporter } from './MailBillImporter';
 import { AnnualFeeBanner, BatchCardEditorModal, CardTransactionsModal } from './CardDetailPanel';
-import { addTransfer, checkCents, parseMoneyToCents, spendingAccounts } from '../domain';
-import type { Card, Category, CoverageStatus, LedgerData, Statement, Transaction } from '../domain';
+import {
+  buildRepaymentOverview, checkCents, confirmProjectedStatement, markStatementPaid, parseMoneyToCents,
+  recordStatementPayment, spendingAccounts, statementCycle, statementTransactions, validDate,
+} from '../domain';
+import type { Card, Category, CoverageStatus, LedgerData, ProjectedStatement, RepaymentCard, Statement, StatementOverview, Transaction } from '../domain';
 import { importedReviewStatus, parseImportedRows, parseMarkdownTable, rowsToTransactions, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
 import { useLedger } from './context';
 import { usePrivacy } from './privacy';
 import { probeLocalDisk, type BackupDiff, type LocalDiskHealth } from '../storage';
-import { ArrowUpRight, Badge, Button, CardIdentity, CardSurface, CoverageBadge, EmptyState, Field, Modal, Money, PaymentStatusBadge, Progress, SectionHeading, StatusBadge, TableWrap, cn, feeLabel as displayFeeLabel, formatTransactionType, inputClass } from './components';
+import { Badge, Button, CardIdentity, CardSurface, CoverageBadge, EmptyState, Field, Modal, Money, PaymentStatusBadge, Progress, SectionHeading, StatusBadge, TableWrap, cn, feeLabel as displayFeeLabel, formatTransactionType, inputClass } from './components';
 
-const currentMonth = () => new Date().toISOString().slice(0, 7);
-const today = () => new Date().toISOString().slice(0, 10);
 const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 
 function cardName(data: LedgerData, id: string) { const card = data.cards.find((item) => item.id === id); return card ? `${card.bankName} · ${card.cardName} · ${card.last4}` : '未知卡片'; }
@@ -103,70 +105,327 @@ export function CardsPage() {
   </div>;
 }
 
-interface StatementFormState { cardId: string; period: string; balance: string; minimum: string; dueDate: string; coverage: CoverageStatus; remaining: string; balanceAsOf: string; note: string; }
-
-function StatementForm({ cards, onSave, onClose }: { cards: Card[]; onSave: (state: StatementFormState) => void; onClose: () => void }) {
-  const [form, setForm] = useState<StatementFormState>({ cardId: cards[0]?.id ?? '', period: currentMonth(), balance: '', minimum: '', dueDate: today(), coverage: 'summary_only', remaining: '', balanceAsOf: '', note: '' });
-  const set = (key: keyof StatementFormState, value: string) => setForm((old) => ({ ...old, [key]: value }));
-  return <Modal title="新增账单摘要" onClose={onClose}><div className="grid gap-4 sm:grid-cols-2"><Field label="卡片"><select className={inputClass} value={form.cardId} onChange={(e) => set('cardId', e.target.value)}>{cards.map((card) => <option key={card.id} value={card.id}>{cardName({ cards } as LedgerData, card.id)}</option>)}</select></Field><Field label="账单周期"><input type="month" className={inputClass} value={form.period} onChange={(e) => set('period', e.target.value)} /></Field><Field label="本期应还（元）"><input type="number" className={inputClass} value={form.balance} onChange={(e) => set('balance', e.target.value)} /></Field><Field label="最低还款（元）"><input type="number" className={inputClass} value={form.minimum} onChange={(e) => set('minimum', e.target.value)} /></Field><Field label="到期日"><input type="date" className={inputClass} value={form.dueDate} onChange={(e) => set('dueDate', e.target.value)} /></Field><Field label="明细覆盖状态"><select className={inputClass} value={form.coverage} onChange={(e) => set('coverage', e.target.value)}><option value="complete_details">完整明细</option><option value="partial_details">部分明细</option><option value="summary_only">仅摘要</option><option value="missing">缺失</option></select></Field><Field label="银行快照剩余应还（可选）"><input type="number" className={inputClass} value={form.remaining} onChange={(e) => set('remaining', e.target.value)} placeholder="录入后优先按快照计算" /></Field><Field label="快照日期（可选）"><input type="date" className={inputClass} value={form.balanceAsOf} onChange={(e) => set('balanceAsOf', e.target.value)} /></Field><div className="sm:col-span-2"><Field label="备注"><textarea className={cn(inputClass, 'min-h-20')} value={form.note} onChange={(e) => set('note', e.target.value)} placeholder="例如：仅从银行页面抄录摘要" /></Field></div></div><div className="mt-6 flex justify-end gap-2"><Button variant="ghost" onClick={onClose}>取消</Button><Button onClick={() => onSave(form)} disabled={!form.cardId || !form.balance || !form.dueDate}><Plus size={16} />保存账单</Button></div></Modal>;
+function PaymentFields() {
+  const { repository } = useLedger();
+  return <>
+    <Field label="还款日期"><input className={inputClass} type="date" name="paidDate" required defaultValue={repository.today} max={repository.today} /></Field>
+    <Field label="扣款账户（可选）"><select className={inputClass} name="bankAccountId">
+      <option value="">仅声明还款，不扣减账户余额</option><BankOptions />
+    </select></Field>
+    <p className="text-xs leading-5 text-slate-500 sm:col-span-2">选择储蓄卡会同时记一笔账户划转。核实银行入账后，可在还款记录中升级原声明。</p>
+  </>;
 }
 
-function RepaymentForm({ statement, onSave, onClose }: { statement: Statement; onSave: (amount: string, date: string, note: string) => void; onClose: () => void }) {
+function StatementForm({ cardId, projection, payNow, close }: {
+  cardId: string; projection?: ProjectedStatement; payNow?: boolean; close: () => void;
+}) {
+  const { data, repository } = useLedger();
   const { formatCents } = usePrivacy();
-  const { data, mode, notify, updateData } = useLedger();
-  const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(mode === 'demo' ? '2026-12-29' : today());
-  const [note, setNote] = useState('');
-  const [bank, setBank] = useState('');
+  const [params] = useSearchParams();
+  const title = payNow ? '确认并标记已还清 ✓' : projection ? '确认生成本期账单' : '手工新增账单摘要';
+  return <CardEntry title={title} close={close} build={form => {
+    const id = projection ? cardId : field(form, 'cardId');
+    const period = projection?.period ?? field(form, 'period');
+    const matches = (row: Statement) => row.cardId === id && row.statementPeriod === period;
+    const existing = data.statements.find(matches);
+    if (existing && existing.coverageStatus !== 'missing') throw new Error('该卡本期账单已建档，请核对卡片和账期');
+    const balanceCents = cents(form, 'balance');
+    const next = confirmProjectedStatement(data, {
+      cardId: id, period, balanceCents, dueDate: field(form, 'dueDate'),
+      minimumPaymentCents: field(form, 'minimum') ? cents(form, 'minimum') : 0,
+      note: field(form, 'note') || (projection ? '按账单周期与流水核对建档' : undefined),
+    });
+    if (payNow) {
+      const statement = next.statements.find(matches)!;
+      return markStatementPaid(next, statement.id, field(form, 'paidDate'), field(form, 'bankAccountId') || undefined);
+    }
+    if (projection) return next;
+    const balanceAsOf = field(form, 'balanceAsOf') || undefined;
+    const remainingAmountAsOfCents = field(form, 'remaining') ? checkCents(cents(form, 'remaining')) : undefined;
+    if ((remainingAmountAsOfCents !== undefined) !== Boolean(balanceAsOf) || (balanceAsOf && !validDate(balanceAsOf))) {
+      throw new Error('请同时填写银行快照剩余应还和快照日期');
+    }
+    if (remainingAmountAsOfCents !== undefined && (remainingAmountAsOfCents < 0 || remainingAmountAsOfCents > balanceCents)) {
+      throw new Error('银行快照剩余应还须介于零和本期应还之间');
+    }
+    const coverageStatus = field(form, 'coverage') as CoverageStatus;
+    return { ...next, statements: next.statements.map(row => matches(row)
+      ? { ...row, coverageStatus, remainingAmountAsOfCents, balanceAsOf } : row) };
+  }}>
+    {projection ? <div className="rounded-xl bg-blue-50 p-3 text-sm sm:col-span-2">
+      <p className="font-bold">{cardName(data, cardId)} · {projection.period} 账单</p>
+      <p className="mt-1 text-xs leading-5 text-slate-600">{projection.transactionCount} 笔流水预估待还 {formatCents(projection.balanceCents)}，请按银行 App 核对金额与到期日。{payNow && '保存后将按填写金额登记还清。'}</p>
+    </div> : <>
+      <Field label="卡片"><select className={inputClass} name="cardId" required defaultValue={cardId}>
+        {data.cards.filter(card => card.status === 'active').map(card => <option key={card.id} value={card.id}>{cardName(data, card.id)}</option>)}
+      </select></Field>
+      <Field label="账单周期"><input className={inputClass} type="month" name="period" required defaultValue={params.get('month') || repository.today.slice(0, 7)} /></Field>
+    </>}
+    <NumberInput name="balance" label="本期应还（元）" min={payNow ? 0.01 : 0} value={projection ? projection.balanceCents / 100 : undefined} />
+    <Field label="到期日"><input className={inputClass} type="date" name="dueDate" required defaultValue={projection?.dueDate ?? repository.today} /></Field>
+    {!projection && <>
+      <Field label="最低还款（元）"><input type="number" min="0" step="0.01" className={inputClass} name="minimum" /></Field>
+      <Field label="明细覆盖状态"><select className={inputClass} name="coverage" defaultValue="summary_only">
+        <option value="complete_details">完整明细</option><option value="partial_details">部分明细</option>
+        <option value="summary_only">仅摘要</option><option value="missing">缺失</option>
+      </select></Field>
+      <Field label="银行快照剩余应还（可选）"><input className={inputClass} type="number" name="remaining" min="0" step="0.01" placeholder="录入后优先按快照计算" /></Field>
+      <Field label="快照日期（可选）"><input className={inputClass} type="date" name="balanceAsOf" max={repository.today} /></Field>
+      <div className="sm:col-span-2"><Field label="备注"><textarea className={inputClass} name="note" /></Field></div>
+    </>}
+    {payNow && <PaymentFields />}
+  </CardEntry>;
+}
+
+function RepaymentForm({ row, partial, close }: { row: StatementOverview; partial: boolean; close: () => void }) {
+  const { data } = useLedger();
+  const { formatCents } = usePrivacy();
+  const { statement, remainingCents } = row;
+  return <CardEntry title={partial ? '登记部分还款' : '标记已还清 ✓'} close={close} build={form => {
+    const paidDate = field(form, 'paidDate');
+    const bankAccountId = field(form, 'bankAccountId') || undefined;
+    return partial ? recordStatementPayment(data, statement.id, paidDate, {
+      amountCents: cents(form, 'amount'), note: field(form, 'note'), bankAccountId,
+    }) : markStatementPaid(data, statement.id, paidDate, bankAccountId);
+  }}>
+    <div className="rounded-xl bg-slate-50 p-3 text-sm sm:col-span-2">
+      <p className="font-bold">{cardName(data, statement.cardId)} · {statement.statementPeriod} 账单</p>
+      <p className="mt-1">{partial ? '当前待还' : '本次将登记还款'} <strong>{formatCents(remainingCents)}</strong></p>
+    </div>
+    {partial && <>
+      <NumberInput name="amount" label="还款金额（元）" min={0.01} />
+      <Field label="备注"><input className={inputClass} name="note" placeholder="选填" /></Field>
+    </>}
+    <PaymentFields />
+  </CardEntry>;
+}
+
+function StatementFlow({ card, period, projected }: { card: Card; period: string; projected?: boolean }) {
+  const { data, repository } = useLedger();
+  const { formatCents } = usePrivacy();
+  const { startDate, endDate } = statementCycle(card, period);
+  const rows = statementTransactions(data.transactions, card, period, projected ? repository.today : undefined)
+    .sort((a, b) => b.transactionDate.localeCompare(a.transactionDate));
+  return <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
+    <p className="font-bold text-slate-600">{startDate} 至 {endDate} · 共 {rows.length} 笔</p>
+    <p className="mt-1 leading-5 text-slate-500">{projected
+      ? `消费、缴费和退款按账单周期统计；还款仅扣减出账日之后至 ${repository.today} 的入账流水。`
+      : '以下为账期内的流水。正式账单的待还金额按银行快照及已登记的还款记录计算。'}</p>
+    {rows.length ? <ul className="mt-2 max-h-72 divide-y divide-slate-100 overflow-auto">
+      {rows.map(tx => <li key={tx.id}>
+        <Link className="flex flex-wrap items-center gap-2 py-2 hover:text-brand" to={`/ledger?transaction=${encodeURIComponent(tx.id)}`}>
+          <span className="tabular-nums text-slate-500">{tx.transactionDate}</span>
+          <Badge tone={tx.type === 'repayment' || tx.type === 'refund' ? 'green' : 'slate'}>{formatTransactionType(tx.type)}</Badge>
+          <span className="min-w-20 flex-1 truncate">{tx.merchant}</span>
+          <strong className="tabular-nums">{formatCents(tx.amountCents)}</strong>
+        </Link>
+      </li>)}
+    </ul> : <p className="mt-2 text-slate-500">该账期暂无匹配流水，可导入明细后再核对。</p>}
+  </div>;
+}
+
+function PaymentRecords({ payments }: { payments: StatementOverview['payments'] }) {
+  const { data, updateData, notify } = useLedger();
+  const { formatCents, text } = usePrivacy();
   const [busy, setBusy] = useState(false);
-  async function save() {
+  async function upgrade(paymentId: string) {
     setBusy(true);
     try {
-      const amountCents = checkCents(parseMoneyToCents(amount), true);
-      if (!bank) { onSave(amount, date, note); return; }
-      await updateData(addTransfer(data, { id: crypto.randomUUID(), date, fromAccountId: bank, toAccountId: statement.cardId,
-        amountCents, kind: 'card_repayment', linkedStatementId: statement.id, note }));
-      notify('银行扣款与还款已同步记录'); onClose();
-    } catch (reason) { notify(reason instanceof Error ? reason.message : '保存失败', 'error'); }
-    finally { setBusy(false); }
+      await updateData({ ...data, repayments: data.repayments.map(payment => payment.paymentId === paymentId
+        ? { ...payment, evidenceType: 'bank_confirmed' as const } : payment) });
+      notify('已升级为银行确认，原还款记录和扣款关联已保留');
+    } catch (reason) {
+      notify(reason instanceof Error ? reason.message : '银行确认保存失败', 'error');
+    } finally { setBusy(false); }
   }
-  return <Modal title="声明一笔还款" onClose={onClose}><div className="space-y-4">
-    <div className="rounded-xl bg-slate-50 p-3 text-sm"><p className="font-bold">{statement.statementPeriod} · 当前待还 {formatCents(calculateStatementRemaining(statement, data.repayments))}</p><p className="mt-1 text-xs text-slate-500">选择扣款账户将同步生成一笔划转。银行确认时升级原记录。</p></div>
-    <Field label="扣款账户"><select className={inputClass} value={bank} onChange={e => setBank(e.target.value)}><option value="">仅声明还款 · 待稽核补关联</option><BankOptions /></select></Field>
-    <Field label="还款金额（元）"><input className={inputClass} inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} /></Field>
-    <Field label="还款日期"><input className={inputClass} type="date" value={date} onChange={e => setDate(e.target.value)} /></Field>
-    <Field label="备注"><input className={inputClass} value={note} onChange={e => setNote(e.target.value)} placeholder="选填" /></Field>
-  </div><div className="mt-6 flex justify-end gap-2"><Button variant="ghost" onClick={onClose}>取消</Button><Button onClick={() => void save()} disabled={busy || !date || !amount}>记录用户声明</Button></div></Modal>;
+  return <div className="border-t border-slate-100 pt-3">
+    <h5 className="text-xs font-bold text-slate-500">已登记还款记录</h5>
+    <ul className="mt-1 divide-y divide-slate-100">
+      {payments.map(payment => {
+        const transfer = data.accountTransfers?.find(row => row.linkedPaymentId === payment.paymentId);
+        const bank = transfer && data.bankAccounts?.find(row => row.id === transfer.fromAccountId);
+        const confirmed = payment.evidenceType === 'bank_confirmed';
+        return <li key={payment.paymentId} className="flex flex-wrap items-center gap-2 py-1.5 text-xs">
+          <span className="text-slate-500">{payment.paidDate}</span>
+          <strong className="tabular-nums">{formatCents(payment.amountCents)}</strong>
+          <Badge tone={confirmed ? 'green' : 'amber'}>{confirmed ? '银行已确认' : '已声明 · 待银行确认'}</Badge>
+          {bank && <span>{bank.alias} · {bank.last4}</span>}
+          {payment.note && <span className="text-slate-500">{text(payment.note)}</span>}
+          {!confirmed && <Button variant="soft" className="ml-auto text-xs" disabled={busy} onClick={() => void upgrade(payment.paymentId)}>
+            <Check size={14} />升级为银行确认
+          </Button>}
+        </li>;
+      })}
+    </ul>
+  </div>;
+}
+
+function FormalBill({ card, row, targeted }: { card: Card; row: StatementOverview; targeted: boolean }) {
+  const { formatCents, text } = usePrivacy();
+  const [payment, setPayment] = useState<'full' | 'partial'>();
+  const [showFlow, setShowFlow] = useState(false);
+  const { statement, payments, paidCents, remainingCents, daysLeft, paymentStatus } = row;
+  return <article className={cn('space-y-3 rounded-xl border p-4', targeted ? 'border-brand/60' : 'border-slate-200')}>
+    <div className="flex flex-wrap items-center gap-2">
+      <h4 className="font-extrabold">{statement.statementPeriod} 账单</h4>
+      <CoverageBadge status={statement.coverageStatus} />
+      <PaymentStatusBadge status={paymentStatus} />
+      <span className="text-xs text-slate-500 sm:ml-auto">到期日 {statement.dueDate}</span>
+      {remainingCents > 0 && <Badge tone={daysLeft <= 0 ? 'red' : daysLeft <= 5 ? 'amber' : 'blue'}>
+        {daysLeft < 0 ? `已逾期 ${-daysLeft} 天` : daysLeft === 0 ? '今日到期' : `${daysLeft} 天后到期`}
+      </Badge>}
+    </div>
+    <dl className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs text-slate-500 sm:grid-cols-3">
+      <div><dt>本期应还</dt><dd className="mt-1 text-base font-bold tabular-nums text-ink">{formatCents(statement.statementBalanceCents)}</dd></div>
+      <div><dt>已还</dt><dd className="mt-1 text-base font-bold tabular-nums text-emerald-700">{formatCents(paidCents)}</dd></div>
+      <div><dt>剩余待还</dt><dd className={cn('mt-1 text-lg font-black tabular-nums', remainingCents ? 'text-rose-700' : 'text-ink')}>{formatCents(remainingCents)}</dd></div>
+    </dl>
+    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+      <span>最低还款 {formatCents(statement.minimumPaymentCents)}</span>
+      {statement.remainingAmountAsOfCents !== undefined && <span>银行余额快照 {formatCents(statement.remainingAmountAsOfCents)} · {statement.balanceAsOf}</span>}
+      {statement.sourceNote && <span>{text(statement.sourceNote)}</span>}
+    </div>
+    <div className="flex flex-wrap gap-2">
+      {remainingCents > 0 && <>
+        <Button onClick={() => setPayment('full')}>标记已还清 ✓</Button>
+        <Button variant="secondary" onClick={() => setPayment('partial')}>登记部分还款</Button>
+      </>}
+      <Button variant="ghost" aria-expanded={showFlow} onClick={() => setShowFlow(!showFlow)}>
+        {showFlow ? '收起本期流水' : '核对本期流水'}<ChevronDown size={15} className={cn(showFlow && 'rotate-180')} />
+      </Button>
+    </div>
+    {showFlow && <StatementFlow card={card} period={statement.statementPeriod} />}
+    {payments.length > 0 && <PaymentRecords payments={payments} />}
+    {payment && <RepaymentForm row={row} partial={payment === 'partial'} close={() => setPayment(undefined)} />}
+  </article>;
+}
+
+function ProjectedBill({ card, projection }: { card: Card; projection: ProjectedStatement }) {
+  const { formatCents } = usePrivacy();
+  const [action, setAction] = useState<'confirm' | 'pay'>();
+  const [showFlow, setShowFlow] = useState(false);
+  return <article className="space-y-3 rounded-xl border border-dashed border-blue-200 bg-blue-50/50 p-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h4 className="text-sm font-extrabold text-blue-800">预估待核对（按账单周期与流水推算）</h4>
+        <p className="mt-2 text-sm font-bold">{projection.period} 账单 · {projection.transactionCount} 笔流水</p>
+        <p className="mt-1 text-xs text-slate-600">{projection.startDate} 至 {projection.endDate} · 预计到期 {projection.dueDate}</p>
+        {(!card.billingDay || !card.dueDay) && <p className="mt-1 text-xs text-slate-500">
+          {!card.billingDay && '未设账单日，按自然月末估算。'}{!card.dueDay && '未设还款日，暂按出账后 20 天估算。'}
+        </p>}
+      </div>
+      <div><p className="text-xs text-slate-600">预估待还</p><strong className="text-xl font-black tabular-nums text-blue-800">{formatCents(projection.balanceCents)}</strong></div>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <Button onClick={() => setAction('confirm')}>确认生成本期账单</Button>
+      <Button variant="secondary" onClick={() => setAction('pay')}>确认并标记已还清 ✓</Button>
+      <Button variant="ghost" aria-expanded={showFlow} onClick={() => setShowFlow(!showFlow)}>
+        {showFlow ? '收起推算流水' : '核对推算流水'}<ChevronDown size={15} className={cn(showFlow && 'rotate-180')} />
+      </Button>
+    </div>
+    {showFlow && <StatementFlow card={card} period={projection.period} projected />}
+    {action && <StatementForm cardId={card.id} projection={projection} payNow={action === 'pay'} close={() => setAction(undefined)} />}
+  </article>;
+}
+
+const repaymentTones = { critical: 'red', soon: 'amber', watch: 'blue', safe: 'green', unset: 'slate' } as const;
+
+function RepaymentCardPanel({ row, selected, target }: { row: RepaymentCard; selected: boolean; target: string | null }) {
+  const { formatCents } = usePrivacy();
+  const { card, openStatements, settledStatements, projectedStatement, knownRemainingCents, unbilledSpendCents } = row;
+  const header = useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(selected || !!openStatements.length || !!projectedStatement
+    || settledStatements.some(bill => bill.payments.some(p => p.evidenceType === 'user_declared')));
+  const [history, setHistory] = useState(false);
+  useEffect(() => {
+    if (selected) {
+      setExpanded(true);
+      header.current?.scrollIntoView?.({ block: 'start' });
+    }
+  }, [selected]);
+  const settled = settledStatements.filter(bill => bill.statement.statementPeriod !== projectedStatement?.period);
+  const recent = settled.filter((bill, index) => bill.statement.id === target || bill.payments.some(p => p.evidenceType === 'user_declared')
+    || (index === 0 && !openStatements.length && !projectedStatement));
+  const renderBill = (bill: StatementOverview) => <FormalBill key={bill.statement.id} card={card} row={bill} targeted={bill.statement.id === target} />;
+  return <CardSurface className={cn(selected && 'outline outline-2 outline-brand outline-offset-2')}>
+    <h3>
+      <button type="button" aria-expanded={expanded} aria-current={selected || undefined} onClick={() => setExpanded(!expanded)} ref={header}
+        className="flex w-full scroll-mt-28 items-center gap-3 text-left">
+        <span className="h-10 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: card.themeColor }} />
+        <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
+          <span>
+            <span className="flex flex-wrap items-center gap-2 font-extrabold">{card.bankName} · {card.cardName} · {card.last4}
+              {card.status === 'archived' && <Badge>已归档</Badge>}
+              <Badge tone={repaymentTones[row.urgency]}>{row.statusLabel}</Badge>
+            </span>
+            <span className="mt-1 block text-xs text-slate-500">
+              账单日 {card.billingDay ? `${card.billingDay} 日` : '未设置'} · 还款日 {card.dueDay ? `${card.dueDay} 日` : '未设置'}
+              {unbilledSpendCents > 0 && ` · 未出账消费 ${formatCents(unbilledSpendCents)}`}
+            </span>
+          </span>
+          <span className="text-sm font-bold tabular-nums">
+            {knownRemainingCents > 0 && <span className="block">待还 {formatCents(knownRemainingCents)}</span>}
+            {projectedStatement && <span className="block text-blue-700">预估 {formatCents(projectedStatement.balanceCents)}</span>}
+            {!knownRemainingCents && !projectedStatement && `待还 ${formatCents(0)}`}
+          </span>
+        </span>
+        <ChevronDown size={18} className={cn('shrink-0 text-slate-500 transition-transform', expanded && 'rotate-180')} />
+      </button>
+    </h3>
+    {expanded && <div className="mt-4 space-y-3">
+      {openStatements.map(renderBill)}
+      {projectedStatement && <ProjectedBill card={card} projection={projectedStatement} />}
+      {(history ? settled : recent).map(renderBill)}
+      {settled.length > recent.length && <Button variant="ghost" aria-expanded={history} onClick={() => setHistory(!history)}>
+        {history ? '收起历史账单' : `查看历史账单（${settled.length - recent.length}）`}
+      </Button>}
+      {!openStatements.length && !projectedStatement && !settled.length && <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
+        本期无欠款。{unbilledSpendCents > 0 ? '未出账消费将在账单日后按周期推算。' : '导入消费流水或手工新增账单摘要后，可在这里核对还款。'}
+      </p>}
+    </div>}
+  </CardSurface>;
 }
 
 export function StatementsPage() {
+  const { data, repository } = useLedger();
   const { formatCents } = usePrivacy();
-  const { data, mode, updateData, notify } = useLedger();
-  const location = useLocation();
-  const [period, setPeriod] = useState(() => new URLSearchParams(location.search).get('month') || (mode === 'demo' ? '2026-12' : currentMonth()));
+  const [params] = useSearchParams();
   const [showForm, setShowForm] = useState(false);
-  const [repayFor, setRepayFor] = useState<Statement>();
-  const saveStatement = async (form: StatementFormState) => {
-    try {
-      const cents = (value: string) => {
-        const amount = checkCents(parseMoneyToCents(value));
-        if (amount < 0) throw new Error('账单金额不能为负');
-        return amount;
-      };
-      const statement: Statement = { id: uid('statement'), cardId: form.cardId, statementPeriod: form.period,
-        statementBalanceCents: cents(form.balance), minimumPaymentCents: cents(form.minimum || '0'), dueDate: form.dueDate,
-        coverageStatus: form.coverage, remainingAmountAsOfCents: form.remaining ? cents(form.remaining) : undefined,
-        balanceAsOf: form.balanceAsOf || undefined, sourceNote: form.note || undefined };
-      await updateData({ ...data, statements: [...data.statements, statement] });
-      setShowForm(false); notify('账单摘要已建档');
-    } catch (reason) { notify(reason instanceof Error ? reason.message : '账单保存失败', 'error'); }
-  };
-  const saveRepayment = (statement: Statement, amount: string, date: string, note: string) => { const payment = { paymentId: uid('payment'), statementId: statement.id, cardId: statement.cardId, amountCents: parseMoneyToCents(amount), paidDate: date, evidenceType: 'user_declared' as const, note: note || undefined }; void updateData({ ...data, repayments: [...data.repayments, payment] }); setRepayFor(undefined); notify('已记录用户声明，还可在列表中升级银行入账'); };
-  const upgrade = (paymentId: string) => { void updateData({ ...data, repayments: data.repayments.map((payment) => payment.paymentId === paymentId ? { ...payment, evidenceType: 'bank_confirmed' as const } : payment) }); notify('同一 paymentId 已升级为银行已入账，金额未重复累加'); };
-  const target = new URLSearchParams(location.search).get('statement');
-  const statements = data.statements.filter((statement) => statement.statementPeriod === period)
-    .sort((a, b) => Number(b.id === target) - Number(a.id === target));
-  return <div className="space-y-6"><SectionHeading eyebrow="statements & repayment" title="账单与还款跟踪" description="摘要可以先建档，明细覆盖率和银行余额快照各自独立记录。" action={<div className="flex gap-2"><input type="month" value={period} onChange={(e) => setPeriod(e.target.value)} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold" /><Button onClick={() => setShowForm(true)}><Plus size={17} />新增摘要</Button></div>} /><div className="grid gap-4 sm:grid-cols-3"><CardSurface><p className="text-xs font-bold text-slate-400">本期账单张数</p><p className="mt-2 text-3xl font-black">{statements.length}</p><p className="mt-1 text-xs text-slate-400">当前筛选账期</p></CardSurface><CardSurface><p className="text-xs font-bold text-slate-400">动态待还</p><p className="mt-2 text-3xl font-black text-red-500">{formatCents(statements.reduce((sum, item) => sum + calculateStatementRemaining(item, data.repayments), 0))}</p><p className="mt-1 text-xs text-slate-400">快照优先，扣减有效还款</p></CardSurface><CardSurface><p className="text-xs font-bold text-slate-400">用户声明待入账</p><p className="mt-2 text-3xl font-black text-amber-500">{data.repayments.filter((payment) => payment.evidenceType === 'user_declared').length}</p><p className="mt-1 text-xs text-slate-400">升级不会新建第二笔</p></CardSurface></div>{statements.length ? <div className="space-y-4">{statements.map((statement) => { const status = calculateStatementPaymentStatus(statement, data.repayments); const relatedPayments = data.repayments.filter((payment) => payment.statementId === statement.id); return <CardSurface key={statement.id}><div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap items-center gap-2"><h3 className="font-extrabold">{cardName(data, statement.cardId)}</h3><CoverageBadge status={statement.coverageStatus} /><PaymentStatusBadge status={status} /></div><p className="mt-2 text-sm text-slate-500">{statement.statementPeriod} 账单 · 到期日 {statement.dueDate} · 最低还款 {formatCents(statement.minimumPaymentCents)}</p></div><div className="text-right"><p className="text-xs font-bold text-slate-400">动态剩余应还</p><p className="mt-1 text-2xl font-black text-ink">{formatCents(calculateStatementRemaining(statement, data.repayments))}</p></div></div><div className="mt-5 grid gap-3 rounded-xl bg-slate-50 p-4 text-sm sm:grid-cols-3"><div><p className="text-xs text-slate-400">账单本期应还</p><p className="mt-1 font-black">{formatCents(statement.statementBalanceCents)}</p></div><div><p className="text-xs text-slate-400">银行余额快照</p><p className="mt-1 font-black">{statement.remainingAmountAsOfCents !== undefined ? `${formatCents(statement.remainingAmountAsOfCents)} · ${statement.balanceAsOf}` : '未录入'}</p></div><div><p className="text-xs text-slate-400">覆盖说明</p><p className="mt-1 font-medium text-slate-600">{statement.sourceNote || '暂无备注'}</p></div></div><div className="mt-4 flex flex-wrap items-center gap-2"><Button variant="soft" onClick={() => setRepayFor(statement)}><ArrowUpRight size={15} />声明还款</Button>{relatedPayments.filter((payment) => payment.evidenceType === 'user_declared').map((payment) => <Button key={payment.paymentId} variant="ghost" onClick={() => upgrade(payment.paymentId)}><Check size={15} />将 {formatCents(payment.amountCents)} 升级为银行已入账</Button>)}</div>{relatedPayments.length > 0 && <div className="mt-4 border-t border-slate-100 pt-3 text-xs text-slate-400">还款记录：{relatedPayments.map((payment) => <span key={payment.paymentId} className="ml-3 font-semibold">{payment.paidDate} {formatCents(payment.amountCents)} · {payment.evidenceType === 'bank_confirmed' ? '银行已确认' : '用户声明'}</span>)}</div>}</CardSurface>; })}</div> : <EmptyState title="这个账期没有账单摘要" detail="可以先录入一张摘要，不需要等待逐笔流水导入。" />}{showForm && <StatementForm cards={data.cards.filter((card) => card.status === 'active')} onSave={saveStatement} onClose={() => setShowForm(false)} />}{repayFor && <RepaymentForm statement={repayFor} onSave={(amount, date, note) => saveRepayment(repayFor, amount, date, note)} onClose={() => setRepayFor(undefined)} />}</div>;
+  const today = repository.today;
+  const overview = useMemo(() => buildRepaymentOverview(data, today), [data, today]);
+  const target = params.get('statement');
+  const cardId = params.get('card') ?? data.statements.find(row => row.id === target)?.cardId;
+  const active = data.cards.filter(card => card.status === 'active');
+  return <div className="space-y-5">
+    <SectionHeading eyebrow="statements & repayment" title="账单与还款" description="按到期顺序处理正式账单。预估账单核对建档后才计入待还。"
+      action={<Button onClick={() => setShowForm(true)} disabled={!active.length}><Plus size={16} />手工新增账单摘要</Button>} />
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <CardSurface>
+        <p className="text-sm font-bold text-slate-600">本期未还款总数</p>
+        <p className={cn('mt-2 text-2xl font-black tabular-nums', overview.knownRemainingCents ? 'text-rose-700' : 'text-emerald-700')}>{formatCents(overview.knownRemainingCents)}</p>
+        <p className="mt-2 text-xs text-slate-500">全部正式账单 · 另有未出账 {formatCents(overview.unbilledSpendCents)}</p>
+      </CardSurface>
+      <CardSurface>
+        <p className="text-sm font-bold text-slate-600">已还总额</p>
+        <p className="mt-2 text-2xl font-black tabular-nums text-emerald-700">{formatCents(overview.declaredPaidCents + overview.confirmedPaidCents)}</p>
+        <p className="mt-2 text-xs text-slate-500">已声明 {formatCents(overview.declaredPaidCents)} · 已确认 {formatCents(overview.confirmedPaidCents)}</p>
+      </CardSurface>
+      <CardSurface>
+        <p className="text-sm font-bold text-slate-600">待核对预估账单数</p>
+        <p className="mt-2 text-2xl font-black text-brand">{overview.projectedCount} 张</p>
+        <p className="mt-2 text-xs text-slate-500">预估待还 {formatCents(overview.projectedRemainingCents)}</p>
+      </CardSurface>
+      <CardSurface>
+        <p className="text-sm font-bold text-slate-600">紧急到期卡数</p>
+        <p className="mt-2 text-2xl font-black text-amber-700">{overview.urgentCount} 张</p>
+        <p className="mt-2 text-xs text-slate-500">已逾期或 5 天内到期的正式账单</p>
+      </CardSurface>
+    </div>
+    {overview.cards.length ? overview.cards.map(row => <RepaymentCardPanel key={row.card.id} row={row}
+      selected={cardId === row.card.id} target={target} />)
+      : <EmptyState title="暂无可核对的信用卡" detail="请先在「卡片与年费」添加信用卡，或在「数据管理」导入账单流水。" />}
+    {showForm && <StatementForm cardId={active.find(card => card.id === cardId)?.id ?? active[0]?.id} close={() => setShowForm(false)} />}
+  </div>;
 }
 
 function RefundModal({ refund, data, onSave, onClose }: { refund: Transaction; data: LedgerData; onSave: (expenseId: string, amount: string) => void; onClose: () => void }) {

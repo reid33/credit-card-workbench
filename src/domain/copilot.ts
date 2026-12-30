@@ -3,6 +3,8 @@ import {
 } from './aiBrief';
 import { saveCategoryRule } from './categoryLearner';
 import { analyzeEntities, physicalSubjects } from './entities';
+import { buildFinancialProfile } from './financialProfile';
+import { callGemini, DEFAULT_GEMINI_MODEL, GeminiRequestError, type GeminiErrorKind } from './geminiClient';
 import { formatCents } from './money';
 import { parseSpokenEntries, type BookingDraft } from './nlpParser';
 import {
@@ -27,7 +29,7 @@ export interface AiEngineConfig {
 
 export const AI_CONFIG_KEY = 'spendlens.ai.config';
 const defaults = {
-  provider: 'local', geminiModel: 'gemini-2.5-flash', ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'qwen2.5:7b', allowDataBrief: true,
+  provider: 'local', geminiModel: DEFAULT_GEMINI_MODEL, ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'qwen2.5:7b', allowDataBrief: true,
 } satisfies AiEngineConfig;
 
 export function readAiConfig(): AiEngineConfig {
@@ -56,12 +58,21 @@ export interface AdvisorTurn {
   question: string;
   answer: string;
   source?: AiEngineConfig['provider'];
+  failed?: boolean;
 }
 
-export type AdvisorReply = ReturnType<typeof answerLocalQuestion> & {
+type AdvisorAnswer = ReturnType<typeof answerLocalQuestion> & {
   source: AiEngineConfig['provider'];
   hint?: string;
 };
+
+export type AdvisorReply = AdvisorAnswer & ({ failed?: false } | {
+  failed: true;
+  source: 'gemini';
+  errorKind: GeminiErrorKind;
+  errorMessage: string;
+  localFallback: AdvisorAnswer & { source: 'local' };
+});
 
 interface AdvisorInput {
   question: string;
@@ -73,22 +84,6 @@ interface AdvisorInput {
 }
 
 type Message = { role: 'user' | 'assistant'; content: string };
-
-async function requestGemini(config: AiEngineConfig, messages: Message[], system?: string): Promise<string> {
-  const model = encodeURIComponent(config.geminiModel?.trim() || defaults.geminiModel);
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: 'POST', signal: AbortSignal.timeout(30000),
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.geminiApiKey!.trim() },
-    body: JSON.stringify({
-      systemInstruction: system ? { parts: [{ text: system }] } : undefined,
-      contents: messages.map(({ role, content }) => ({ role: role === 'assistant' ? 'model' : 'user', parts: [{ text: content }] })),
-      generationConfig: system ? { temperature: 0.1 } : { responseMimeType: 'application/json', temperature: 0 },
-    }),
-  });
-  if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
-  const json = await res.json();
-  return json?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-}
 
 async function requestOllama(config: AiEngineConfig, messages: Message[], system: string): Promise<string> {
   const base = (config.ollamaUrl || defaults.ollamaUrl).replace(/\/$/, '');
@@ -106,34 +101,45 @@ async function requestOllama(config: AiEngineConfig, messages: Message[], system
 
 // Previous replies contain display names restored on this device. Re-encode
 // them and remove known ledger literals even when pasted into a follow-up.
-function advisorMessages(data: LedgerData, cardRefMap: Record<string, string>, history: AdvisorTurn[], question: string) {
+function advisorMessages(data: LedgerData, context: ReturnType<typeof buildFinancialProfile> | ReturnType<typeof buildLedgerBriefForAi>,
+  history: AdvisorTurn[], question: string, apiKey?: string) {
   const replacements = new Map<string, string>();
   function hide(value?: string, replacement = '【已隐藏】') {
     if (value?.trim()) replacements.set(value.trim(), replacement);
   }
-  Object.entries(cardRefMap).forEach(([ref, name], index) => {
-    const card = data.cards[index];
-    hide(name, ref);
-    hide(card.cardName, ref);
-    hide(card.last4, ref);
-    hide(card.bankName);
-  });
+  for (const card of data.cards) {
+    hide(card.bankName); hide(card.cardName); hide(card.last4); hide(card.waiverRuleText);
+  }
   for (const bank of data.bankAccounts ?? []) {
     hide(bank.alias); hide(bank.bankName); hide(bank.last4);
   }
-  listWorkBooks(data).forEach((book, i) => hide(book.name, `W${String(i + 1).padStart(2, '0')}`));
   for (const row of data.transactions) { hide(row.merchant); hide(row.note); }
+  for (const row of data.refundAllocations) hide(row.note);
   for (const row of data.statements) hide(row.sourceNote);
   for (const row of data.repayments) hide(row.note);
   for (const row of data.workEntries ?? []) { hide(row.title); hide(row.note); }
   for (const row of data.incomeRecords ?? []) { hide(row.source); hide(row.note); }
   for (const row of data.accountTransfers ?? []) hide(row.note);
+  for (const row of data.subjects ?? []) hide(row.name);
+  for (const row of data.assets ?? []) { hide(row.name); hide(row.platform); hide(row.note); }
+  // The full profile numbers active cards only. Archived names still need masking in follow-ups.
+  const cards = 'profile' in context ? data.cards.filter(card => card.status === 'active') : data.cards;
+  Object.entries(context.cardRefMap).forEach(([ref, name], index) => {
+    hide(name, ref); hide(cards[index].cardName, ref); hide(cards[index].last4, ref);
+  });
+  if ('workRefMap' in context) {
+    for (const [ref, name] of Object.entries(context.workRefMap)) hide(name, ref);
+  } else {
+    listWorkBooks(data).forEach((book, i) => hide(book.name, `W${String(i + 1).padStart(2, '0')}`));
+  }
   const literals = [...replacements].sort(([a], [b]) => b.length - a.length);
   function clean(text: string) {
+    if (apiKey?.trim()) text = text.split(apiKey.trim()).join('【已隐藏】');
+    text = text.replace(/(?:\d[ -]?){11,}\d/g, '【数字已隐藏】');
     for (const [value, replacement] of literals) {
       if (text.includes(value)) text = text.split(value).join(replacement);
     }
-    return text.replace(/尾号\s*\d{4}|\d{12,}/g, '【数字已隐藏】');
+    return text.replace(/尾号\s*\d{4}/g, '【数字已隐藏】');
   }
   const messages: Message[] = [];
   for (const turn of history) {
@@ -145,31 +151,41 @@ function advisorMessages(data: LedgerData, cardRefMap: Record<string, string>, h
 
 export async function askFinancialAdvisor(input: AdvisorInput): Promise<AdvisorReply> {
   const { question, data, today, config, privacyHidden } = input;
-  const history = input.history.slice(-6);
-  const contextual = advisorQuestionInContext(question, history);
+  const history = input.history.filter(turn => !turn.failed);
+  const contextual = advisorQuestionInContext(question, history.slice(-6));
   const local = (hint: string): AdvisorReply => ({ ...answerLocalQuestion(data, today, contextual), source: 'local', hint });
   if (privacyHidden) return local('隐私遮蔽已开启，本次仅在本机核算。');
   if (config.allowDataBrief === false) return local('已关闭脱敏汇总分享，本次仅在本机核算。');
   if (config.provider === 'local') return local('已使用本机实时账本核算。');
-  if (config.provider === 'gemini' && !config.geminiApiKey?.trim()) return local('未配置 Gemini API Key，已自动使用本地核算。');
 
   const result = buildLedgerBriefForAi(data, today, contextual);
   const fallback = localAnswerFromBrief(data, result);
+  const context = config.provider === 'gemini' ? buildFinancialProfile(data, today) : result;
+  const recent = history.filter(turn => !turn.source || turn.source === config.provider).slice(-6);
+  const messages = advisorMessages(data, context, recent, question, config.geminiApiKey);
+  const system = [
+    '你是专业、客观、熟悉中国内地与香港信用卡体系的私人财务总监。用中文纯文本按「结论 → 关键数据依据 → 可执行建议」回答。',
+    '仅以以下最新账本事实为依据，历史只用于理解追问。主动指出风险、覆盖缺口和缺失数据，不编造数字、汇率、权益或银行条款。',
+    '只读分析，绝不声称已执行记账、还款、销卡或其他写账操作。保留 C01、W01 等代号，由本机恢复真实名称。',
+    '¥ 和 CNY 是人民币账本口径，不代表发卡币种。严格区分正式待还与预估待核对金额和各自到期日，预估不代表已出账或实际逾期。',
+    '正式待还总额覆盖全部账单，逐卡正式到期日为最近一期。潜在权益不算已实现收益，连续扣息风险为近 12 个月口径。',
+    '家庭净消费已扣除关联退款、剔除单位垫付，报销不算家庭收入。各单位账本独立核算，缺少的返现规则不能当作零返现。',
+    JSON.stringify('profile' in context ? context.profile : context.brief),
+  ].join('\n');
   try {
-    const system = [
-      '你是私人财务顾问。请用简洁、专业的中文纯文本回答当前问题，先给结论，再给可操作的核对建议。',
-      '仅以下最新账本事实可作为依据，历史对话只用于理解追问。不得编造数字、交易、原因或声称已执行操作；信息不足请明确说明。',
-      '金额为人民币。预估金额与正式待还必须分开；保留 C01 等卡片代号及 W01 等单位账本代号，不猜测真实名称。',
-      JSON.stringify(result.brief),
-    ].join('\n');
-    const messages = advisorMessages(data, result.cardRefMap, history.filter(turn => !turn.source || turn.source === config.provider), question);
     const text = config.provider === 'gemini'
-      ? await requestGemini(config, messages, system) : await requestOllama(config, messages, system);
+      ? await callGemini(config, messages, system) : await requestOllama(config, messages, system);
     if (!text.trim()) throw new Error('顾问未返回回答');
-    return { ...fallback, answer: restoreAdvisorRefs(text.trim(), result.cardRefMap, data), source: config.provider };
-  } catch {
-    const name = config.provider === 'gemini' ? 'Gemini' : 'Ollama';
-    return { ...fallback, source: 'local', hint: `${name} 暂时无法回答，已自动切换到本地精确核算。` };
+    return { ...fallback, answer: restoreAdvisorRefs(text.trim(), context.cardRefMap, data), source: config.provider };
+  } catch (error) {
+    if (config.provider === 'gemini') {
+      const failure = error instanceof GeminiRequestError ? error : new GeminiRequestError('unknown');
+      return {
+        source: 'gemini', failed: true, errorKind: failure.kind, errorMessage: failure.message,
+        answer: '', highlights: [], actions: [], localFallback: { ...fallback, source: 'local' },
+      };
+    }
+    return { ...fallback, source: 'local', hint: 'Ollama 暂时无法回答，已自动切换到本地精确核算。' };
   }
 }
 
@@ -397,7 +413,7 @@ export async function parseCopilotCommand(
   try {
     let text = '';
     if (config.provider === 'gemini' && config.geminiApiKey) {
-      text = await requestGemini(config, [{ role: 'user', content: prompt }]);
+      text = await callGemini(config, [{ role: 'user', content: prompt }]);
     } else if (config.provider === 'ollama') {
       const base = (config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/$/, '');
       const res = await fetch(`${base}/api/generate`, {

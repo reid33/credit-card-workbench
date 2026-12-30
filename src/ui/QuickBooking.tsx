@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight, AudioLines, Bot, CalendarClock, ChartPie, CheckCircle2, CreditCard, Loader2, ReceiptText,
-  Send, Settings2, ShieldCheck, Sparkles, Trash2, Undo2, WandSparkles,
+  RefreshCw, Send, Settings2, ShieldCheck, Sparkles, Trash2, TrendingUp, Undo2, Wallet, WandSparkles,
 } from 'lucide-react';
 import {
   applyCopilotPlan,
@@ -13,16 +13,17 @@ import {
   calculateStatementRemaining,
   CAR_CATEGORIES,
   commitDrafts,
+  DEFAULT_GEMINI_MODEL,
   draftErrors,
   expenseDecision,
   INCOME_TYPES,
-  isAdvisorQuestion,
   NATURE_LABELS,
   parseCopilotCommand,
   parseSpokenAmount,
   physicalSubjects,
   readAiConfig,
   saveAiConfig,
+  testGeminiConnection,
   TRANSFER_KINDS,
   undoBatch,
   type AdvisorReply,
@@ -30,6 +31,7 @@ import {
   type BookingDraft,
   type CopilotPlan,
   type DraftKind,
+  type GeminiConnectionResult,
   type LedgerData,
 } from '../domain';
 import { Badge, Button, cn, Field, inputClass, Modal } from './components';
@@ -97,11 +99,26 @@ const quickQuestions = [
   { question: '哪张卡快扣年费？', icon: CalendarClock },
   { question: '有哪些利息/违约金异常？', icon: ReceiptText },
   { question: '今年大额花在哪？', icon: ChartPie },
+  { question: '帮我诊断近一年消费习惯', icon: TrendingUp },
+  { question: '这些卡怎么精简更划算？', icon: Wallet },
 ];
-const sourceLabels = { gemini: 'Gemini 智能顾问', ollama: '本地 Ollama', local: '本地精确核算' };
+const sourceLabels = { gemini: 'Gemini 财务总监', ollama: '本地 Ollama', local: '本地精确核算' };
 type ChatTurn = AdvisorReply & { question: string };
+type DialogMode = 'advisor' | 'booking';
 
-function Conversation({ turns, pending, close }: { turns: ChatTurn[]; pending: string; close: () => void }) {
+function readConversation(key: string): ChatTurn[] {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+    if (!Array.isArray(saved)) return [];
+    return saved.filter(turn => typeof turn?.question === 'string' && typeof turn.answer === 'string'
+      && Array.isArray(turn.highlights) && Array.isArray(turn.actions)
+      && (!turn.failed || (typeof turn.errorMessage === 'string' && turn.localFallback?.source === 'local')));
+  } catch { return []; }
+}
+
+function Conversation({ turns, pending, close, retry, onFallback }: {
+  turns: ChatTurn[]; pending: string; close: () => void; retry: (index: number) => void; onFallback: (index: number) => void;
+}) {
   const { hidden, text } = usePrivacy();
   const log = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -119,11 +136,17 @@ function Conversation({ turns, pending, close }: { turns: ChatTurn[]; pending: s
     </p>;
   }
 
-  return <div ref={log} role="log" aria-label="财务顾问对话记录" aria-live="polite"
+  return <div ref={log} role="log" aria-label="财务总监对话记录" aria-live="polite"
     className="relative max-h-[42vh] space-y-5 overflow-y-auto overscroll-contain pr-1">
     {turns.map((turn, index) => <div key={index} className="space-y-2">
       {userMessage(turn.question)}
-      <section className="space-y-3 rounded-2xl rounded-tl-sm border border-slate-200 bg-slate-50 p-3.5">
+      {turn.failed ? <section role="alert" className="space-y-3 rounded-2xl rounded-tl-sm border border-red-200 bg-red-50 p-3.5">
+        <p className="text-sm font-bold text-red-800">Gemini 回答失败：{turn.errorMessage}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={!!pending} onClick={() => retry(index)}><RefreshCw size={14} />重试</Button>
+          <Button variant="secondary" disabled={!!pending} onClick={() => onFallback(index)}>改用本地精确核算</Button>
+        </div>
+      </section> : <section className="space-y-3 rounded-2xl rounded-tl-sm border border-slate-200 bg-slate-50 p-3.5">
         <div className="flex flex-wrap items-center gap-2 text-brand">
           <Bot size={18} />
           <Badge tone={turn.source === 'local' ? 'green' : turn.source === 'gemini' ? 'blue' : 'purple'}>{sourceLabels[turn.source]}</Badge>
@@ -145,7 +168,7 @@ function Conversation({ turns, pending, close }: { turns: ChatTurn[]; pending: s
             {action.label}<ArrowRight size={13} />
           </Link>)}
         </div>
-      </section>
+      </section>}
     </div>)}
     {pending && <div className="space-y-2">
       {userMessage(pending)}
@@ -154,13 +177,14 @@ function Conversation({ turns, pending, close }: { turns: ChatTurn[]; pending: s
   </div>;
 }
 
-function QuickDialog({ close }: { close: () => void }) {
+function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void; accountShortcut: boolean; storageKey: string }) {
   const { data, repository, updateData, notify } = useLedger();
   const { hidden, formatCents, text: privateText } = usePrivacy();
   const composer = useRef<HTMLTextAreaElement>(null);
   const conversationId = useRef(0);
+  const [dialogMode, setDialogMode] = useState<DialogMode>('advisor');
   const [text, setText] = useState('');
-  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [turns, setTurns] = useState<ChatTurn[]>(() => readConversation(storageKey));
   const [pendingQuestion, setPendingQuestion] = useState('');
   const [plan, setPlan] = useState<CopilotPlan | null>(null);
   const [drafts, setDrafts] = useState<BookingDraft[]>([]);
@@ -172,6 +196,8 @@ function QuickDialog({ close }: { close: () => void }) {
   const [lastSnapshot, setLastSnapshot] = useState<LedgerData | null>(null);
   const [showConfig, setShowConfig] = useState(false);
   const [aiConfig, setAiConfig] = useState<AiEngineConfig>(readAiConfig);
+  const [connection, setConnection] = useState<GeminiConnectionResult | 'testing' | null>(null);
+  const probeId = useRef(0);
 
   const batches = bookingBatches(data).sort().reverse();
   const [selected, setSelected] = useState('');
@@ -179,7 +205,21 @@ function QuickDialog({ close }: { close: () => void }) {
   const problems = draftErrors(data, drafts);
   const today = repository.today;
   const locked = parsing || busy;
-  const asking = isAdvisorQuestion(text);
+  const asking = dialogMode === 'advisor';
+
+  useLayoutEffect(() => {
+    try {
+      if (turns.length) sessionStorage.setItem(storageKey, JSON.stringify(turns));
+      else sessionStorage.removeItem(storageKey);
+    } catch { /* Keep the current conversation in memory if storage is unavailable. */ }
+  }, [storageKey, turns]);
+
+  function switchMode(next: DialogMode) {
+    if (locked || next === dialogMode) return;
+    setDialogMode(next);
+    setText(''); setPlan(null); setDrafts([]); setError(''); setSuccess('');
+    composer.current?.focus();
+  }
 
   function clearConversation() {
     setTurns([]);
@@ -192,33 +232,30 @@ function QuickDialog({ close }: { close: () => void }) {
     composer.current?.focus();
   }
 
-  async function preview(input: string) {
-    const question = input.trim();
+  function showLocalAnswer(index: number) {
+    setTurns(previous => previous.map((turn, i) => i === index && turn.failed
+      ? { question: turn.question, ...turn.localFallback } : turn));
+  }
+
+  async function ask(input: string, retryIndex?: number) {
+    const key = aiConfig.geminiApiKey?.trim();
+    const question = key ? input.trim().split(key).join('【已隐藏】') : input.trim();
     if (!question || locked) return;
     const session = conversationId.current;
-    const query = isAdvisorQuestion(question);
-    setText(query ? '' : input);
+    if (retryIndex === undefined) setText('');
+    setPendingQuestion(question);
     setParsing(true);
-    setPlan(null);
-    setDrafts([]);
     setError('');
-    setSuccess('');
     try {
-      const nextPlan = query ? null : await parseCopilotCommand(input, data, today, hidden ? { provider: 'local' } : aiConfig);
-      if (!nextPlan || nextPlan.kind === 'query') {
-        setPendingQuestion(question);
-        setText('');
-        const reply = await askFinancialAdvisor({ question, history: turns, data, today, config: aiConfig, privacyHidden: hidden });
-        if (session === conversationId.current) setTurns(previous => [...previous, { question, ...reply }]);
-        return;
+      const reply = await askFinancialAdvisor({ question, history: turns.slice(0, retryIndex), data, today, config: aiConfig, privacyHidden: hidden });
+      if (session === conversationId.current) {
+        const turn = { question, ...reply };
+        setTurns(previous => retryIndex === undefined ? [...previous, turn] : previous.map((item, i) => i === retryIndex ? turn : item));
       }
-      setPlan(nextPlan);
-      setRevision(v => v + 1);
-      setDrafts(nextPlan.kind === 'booking' ? nextPlan.drafts : []);
     } catch (reason) {
       if (session !== conversationId.current) return;
-      setText(input);
-      setError(reason instanceof Error ? reason.message : '解析失败');
+      if (retryIndex === undefined) setText(question);
+      setError(reason instanceof Error ? reason.message : '账本核算失败');
     } finally {
       if (session === conversationId.current) {
         setPendingQuestion('');
@@ -227,13 +264,32 @@ function QuickDialog({ close }: { close: () => void }) {
     }
   }
 
+  async function previewBooking(input: string) {
+    if (!input.trim() || locked) return;
+    setText(input); setParsing(true); setPlan(null); setDrafts([]); setError(''); setSuccess('');
+    try {
+      const nextPlan = await parseCopilotCommand(input, data, today, hidden ? { provider: 'local' } : aiConfig);
+      if (nextPlan.kind === 'query') {
+        setError('这看起来是一个问题，请切换到「问问财务总监」提问。');
+        return;
+      }
+      setPlan(nextPlan);
+      setRevision(v => v + 1);
+      setDrafts(nextPlan.kind === 'booking' ? nextPlan.drafts : []);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '解析失败');
+    } finally {
+      setParsing(false);
+    }
+  }
+
+  const submit = () => asking ? ask(text) : previewBooking(text);
   const exampleBooking = () => {
+    switchMode('booking');
     const first = data.bankAccounts?.[0]?.alias || '星海工资卡';
     const second = data.bankAccounts?.[1]?.alias || '云帆储蓄卡';
-    void preview(`${first}收到工资3.2万，${first}转5000到${second}；给爱车加油320元`);
+    void previewBooking(`${first}收到工资3.2万，${first}转5000到${second}；给爱车加油320元`);
   };
-  const exampleRule = () => { void preview('所有亲密付的，都算在老婆头上'); };
-  const exampleQuery = () => { void preview('今年花在孩子和爱车上分别多少钱？'); };
 
   async function executePlan() {
     if (!plan || plan.kind === 'query' || plan.kind === 'booking' || busy) return;
@@ -287,23 +343,45 @@ function QuickDialog({ close }: { close: () => void }) {
 
   function updateAi(patch: Partial<AiEngineConfig>) {
     const next = { ...aiConfig, ...patch };
+    if (aiConfig.provider === 'local' && patch.geminiApiKey?.trim()) next.provider = 'gemini';
+    if ('geminiApiKey' in patch || 'geminiModel' in patch) {
+      probeId.current++;
+      setConnection(null);
+    }
     setAiConfig(next);
     saveAiConfig(next);
+  }
+
+  async function checkConnection() {
+    const id = ++probeId.current;
+    setConnection('testing');
+    const result = await testGeminiConnection(aiConfig);
+    if (probeId.current === id) setConnection(result);
   }
 
   const matchedPreviewRows = plan && (plan.kind === 'learn_rule' || plan.kind === 'work_transfer')
     ? data.transactions.filter(tx => plan.matchedIds.includes(tx.id)).slice(0, 6)
     : [];
 
-  return <Modal wide title="AI 财务智能客服 & 快速记账" onClose={close}>
+  return <Modal wide title="私人财务总监与快速记账" onClose={close}>
     <div className="space-y-4">
+      <div role="group" aria-label="对话模式" className="grid grid-cols-[1.4fr_1fr] gap-1 rounded-full bg-slate-100 p-1">
+        {([['advisor', '问问财务总监（默认 · 只读）'], ['booking', '记一笔 / 教规则']] as const).map(([key, label]) => (
+          <button key={key} type="button" aria-pressed={dialogMode === key} disabled={locked} onClick={() => switchMode(key)}
+            className={cn('rounded-full px-2 py-2.5 text-xs font-bold transition-colors sm:text-sm',
+              dialogMode === key ? 'bg-brand text-white shadow-sm' : 'text-slate-600 hover:bg-white')}>
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900">
         <div className="flex items-center gap-2">
           <ShieldCheck className="shrink-0 text-emerald-700" size={16} />
           <span>
-            当前引擎：<b>{aiConfig.provider === 'local' ? '纯本地零联网引擎' : aiConfig.provider === 'gemini' ? `Google Gemini (${aiConfig.geminiModel})` : `本机 Ollama (${aiConfig.ollamaModel})`}</b>
+            当前引擎：<b>{aiConfig.provider === 'local' ? '纯本地零联网引擎' : aiConfig.provider === 'gemini' ? `Google Gemini (${aiConfig.geminiModel?.trim() || DEFAULT_GEMINI_MODEL})` : `本机 Ollama (${aiConfig.ollamaModel})`}</b>
             {' · '}{hidden ? '隐私遮蔽中，仅在本机处理' : aiConfig.provider === 'local' || aiConfig.allowDataBrief === false
-              ? '问答仅在本机核算' : aiConfig.provider === 'gemini' && !aiConfig.geminiApiKey?.trim() ? '未填 Key，使用本地核算' : '问答使用脱敏汇总'}
+              ? '仅在本机处理' : aiConfig.provider === 'gemini' && !aiConfig.geminiApiKey?.trim() ? '请先填写 API Key'
+              : !asking ? '仅解析指令，确认后才入账' : aiConfig.provider === 'gemini' ? '问答使用全盘脱敏画像' : '问答使用脱敏汇总'}
           </span>
         </div>
         <button type="button" aria-expanded={showConfig} onClick={() => setShowConfig(v => !v)} className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-100">
@@ -314,7 +392,7 @@ function QuickDialog({ close }: { close: () => void }) {
       {showConfig && (
         <fieldset disabled={locked} className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold text-slate-700">解析引擎：</span>
+            <span className="font-bold text-slate-700">AI 引擎：</span>
             {([['local', '纯本地引擎（推荐·零联网）'], ['gemini', 'Google 免费 Gemini API（BYOK）'], ['ollama', '本机 Ollama 大模型']] as const).map(([key, label]) => (
               <button key={key} type="button" aria-pressed={aiConfig.provider === key}
                 onClick={() => updateAi({ provider: key })}
@@ -323,16 +401,26 @@ function QuickDialog({ close }: { close: () => void }) {
               </button>
             ))}
           </div>
-          {aiConfig.provider === 'gemini' && (
+          {aiConfig.provider !== 'ollama' && <>
             <div className="grid gap-2 sm:grid-cols-2">
-              <Field label="Google AI Studio API Key（仅存本机浏览器）">
-                <input className={inputClass} type="password" placeholder="AIza..." value={aiConfig.geminiApiKey ?? ''} onChange={e => updateAi({ geminiApiKey: e.target.value })} />
+              <Field label="Gemini API Key（仅存本机浏览器）">
+                <input className={inputClass} type="password" autoComplete="off" placeholder="粘贴后自动启用 Gemini" value={aiConfig.geminiApiKey ?? ''} onChange={e => updateAi({ geminiApiKey: e.target.value })} />
               </Field>
               <Field label="模型名称">
-                <input className={inputClass} value={aiConfig.geminiModel ?? 'gemini-2.5-flash'} onChange={e => updateAi({ geminiModel: e.target.value })} />
+                <input className={inputClass} placeholder={DEFAULT_GEMINI_MODEL} value={aiConfig.geminiModel ?? DEFAULT_GEMINI_MODEL} onChange={e => updateAi({ geminiModel: e.target.value })} />
               </Field>
             </div>
-          )}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="secondary" disabled={hidden || aiConfig.provider !== 'gemini' || connection === 'testing'}
+                onClick={() => void checkConnection()}>测试连接</Button>
+              <span role="status" aria-live="polite">
+                {!connection ? <Badge>未测试</Badge> : connection === 'testing' ? <Badge tone="blue">测试中…</Badge>
+                  : connection.ok ? <Badge tone="green">● 已连接（{connection.latencyMs}ms）</Badge>
+                    : <Badge tone="red">连接失败：{connection.message}</Badge>}
+              </span>
+              <span className="text-slate-500">仅探测 Gemini，不发送财务数据。</span>
+            </div>
+          </>}
           {aiConfig.provider === 'ollama' && (
             <div className="grid gap-2 sm:grid-cols-2">
               <Field label="本机 Ollama 地址">
@@ -346,29 +434,31 @@ function QuickDialog({ close }: { close: () => void }) {
           <label className="flex cursor-pointer items-start gap-2 font-semibold leading-5 text-ink">
             <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-brand" checked={aiConfig.allowDataBrief !== false}
               onChange={event => updateAi({ allowDataBrief: event.target.checked })} />
-            允许向 Gemini / Ollama 发送脱敏财务汇总（不含卡号尾号与原始商户，用于智能客服深度问答）
+            允许向 Gemini / Ollama 发送脱敏财务汇总（不含卡号尾号与原始商户）
           </label>
-          <p className="leading-5 text-slate-600">顾问仅接收当前问题、最近最多 6 轮同引擎问答和相关汇总金额。卡片使用临时代号，汇总不含备注或逐笔流水。关闭分享、隐私遮蔽或模型不可用时，问答由本地核算。</p>
-          <p className="leading-5 text-slate-600">记账与归类指令单独解析，所选模型会收到指令原文、分类和单位账本选项。隐私遮蔽时指令也仅在本机处理。</p>
+          <p className="leading-5 text-slate-600">问答发送脱敏问题和最近最多 6 轮同引擎对话。Gemini 接收资产、收支、全部在用卡、异常费用及单位账本等全盘画像，Ollama 接收相关汇总。卡片与单位使用代号。Gemini 失败后可重试或选择本地精确核算。</p>
+          <p className="leading-5 text-slate-600">记账与归类单独解析，所选模型会收到指令原文、分类和单位账本选项。关闭分享或开启隐私遮蔽后，问答和指令都仅在本机处理。</p>
         </fieldset>
       )}
 
-      <div className="space-y-2">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      {asking ? <div className="space-y-2">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           {quickQuestions.map(({ question, icon: Icon }) => <button key={question} type="button" disabled={locked}
-            onClick={() => void preview(question)}
+            onClick={() => void ask(question)}
             className="flex items-center gap-2 rounded-xl border border-blue-100 bg-blue-50/50 px-2.5 py-3 text-left text-xs font-bold leading-5 text-brand hover:bg-blue-100 disabled:opacity-50">
             <Icon className="shrink-0" size={16} />{question}
           </button>)}
         </div>
         <div className="flex flex-wrap gap-1.5">
-          <Button variant="ghost" disabled={locked} onClick={exampleRule}><Sparkles size={14} />示例：亲密付算老婆</Button>
-          <Button variant="ghost" disabled={locked} onClick={exampleQuery}><Bot size={14} />示例：查孩子与爱车</Button>
-          <Button variant="ghost" disabled={locked} onClick={exampleBooking}>填入示例</Button>
+          <Button variant="ghost" disabled={locked} onClick={() => void ask('今年花在孩子和爱车上分别多少钱？')}><Bot size={14} />示例：查孩子与爱车</Button>
+          {accountShortcut && <Button variant="ghost" disabled={locked} onClick={exampleBooking}>切换到记一笔并填入示例</Button>}
         </div>
-      </div>
+      </div> : <div className="flex flex-wrap gap-1.5">
+        <Button variant="ghost" disabled={locked} onClick={() => void previewBooking('所有亲密付的，都算在老婆头上')}><Sparkles size={14} />示例：亲密付算老婆</Button>
+        <Button variant="ghost" disabled={locked} onClick={exampleBooking}>填入示例</Button>
+      </div>}
 
-      {(turns.length > 0 || pendingQuestion) && <div className="space-y-2">
+      {asking && (turns.length > 0 || pendingQuestion) && <div className="space-y-2">
         <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
           <span>本次对话</span>
           <button type="button" onClick={clearConversation} disabled={parsing && !pendingQuestion}
@@ -376,35 +466,37 @@ function QuickDialog({ close }: { close: () => void }) {
             <Trash2 size={13} />清空对话
           </button>
         </div>
-        <Conversation turns={turns} pending={pendingQuestion} close={close} />
+        <Conversation turns={turns} pending={pendingQuestion} close={close}
+          retry={index => void ask(turns[index].question, index)} onFallback={showLocalAnswer} />
       </div>}
 
-      {!data.bankAccounts?.length && <Link to="/accounts" onClick={close} className="block text-sm font-bold text-brand">先添加银行账户，才能登记收入和转账 →</Link>}
+      {!asking && !data.bankAccounts?.length && <Link to="/accounts" onClick={close} className="block text-sm font-bold text-brand">先添加银行账户，才能登记收入和转账 →</Link>}
       <div className="space-y-2">
         <textarea ref={composer}
           className={cn(inputClass, 'min-h-20 resize-y', hidden && '[-webkit-text-security:disc]')}
           aria-label="口语内容" rows={3} readOnly={locked}
-          placeholder={turns.length ? '继续追问，或输入一条新的记账指令…' : '问账本：今年花在孩子和爱车上分别多少钱？\n记一笔：今天打车花了 35 元，也可以用分号分隔多笔\n划单位：把办公用品采购划入外单位垫付账本'}
+          placeholder={asking ? (turns.length ? '继续追问财务总监…' : '把 11 张卡精简到 5 张，优先销哪些？\n香港消费 3000 港币刷哪张卡划算？')
+            : '今天打车花了 35 元，也可以用分号分隔多笔\n所有亲密付算在老婆头上\n把办公用品采购划入外单位垫付账本'}
           value={text}
           onChange={e => { setText(e.target.value); setDrafts([]); setPlan(null); setSuccess(''); setError(''); }}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault();
-              if (!event.repeat) void preview(text);
+              if (!event.repeat) void submit();
             }
           }}
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-slate-500">Enter 发送 · Shift + Enter 换行 · 操作确认后才生效</span>
-          <Button onClick={() => void preview(text)} disabled={!text.trim() || locked}>
-            {asking || pendingQuestion ? <Send size={16} /> : <WandSparkles size={16} />}
+          <span className="text-xs text-slate-500">Enter 发送 · Shift + Enter 换行 · {asking ? '只读问答，不会修改账本' : '操作确认后才生效'}</span>
+          <Button onClick={() => void submit()} disabled={!text.trim() || locked}>
+            {asking ? <Send size={16} /> : <WandSparkles size={16} />}
             {pendingQuestion ? '核算中…' : parsing ? '解析中…' : asking ? '发送提问' : '解析预览'}
           </Button>
         </div>
       </div>
 
       {/* Rule Learning or Work Transfer Preview Card */}
-      {plan && (plan.kind === 'learn_rule' || plan.kind === 'work_transfer') && (
+      {!asking && plan && (plan.kind === 'learn_rule' || plan.kind === 'work_transfer') && (
         <section className="space-y-3 rounded-2xl border border-blue-200 bg-blue-50/70 p-4">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-extrabold text-[#152334]">
@@ -438,21 +530,21 @@ function QuickDialog({ close }: { close: () => void }) {
       )}
 
       {/* Spoken Booking Drafts */}
-      {drafts.map((row, i) => <DraftCard key={`${revision}:${i}`} row={row} index={i} errors={problems[i]}
+      {!asking && drafts.map((row, i) => <DraftCard key={`${revision}:${i}`} row={row} index={i} errors={problems[i]}
         patch={change => setDrafts(old => old.map((item, index) => index === i ? { ...item, ...change } : item))} />)}
-      {drafts.length > 0 && <Button className="w-full" disabled={busy || problems.some(row => row.length)} onClick={() => void saveBooking(false)}>确认整批入账 · {drafts.length} 笔</Button>}
+      {!asking && drafts.length > 0 && <Button className="w-full" disabled={busy || problems.some(row => row.length)} onClick={() => void saveBooking(false)}>确认整批入账 · {drafts.length} 笔</Button>}
 
       {success && <p role="status" className="text-sm font-bold text-emerald-700">{privateText(success)}</p>}
       {error && <p role="alert" className="text-sm font-bold text-red-700">{privateText(error)}</p>}
 
-      {lastSnapshot && (
+      {!asking && lastSnapshot && (
         <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs">
           <span className="font-semibold text-amber-900">刚刚执行了一条智能对话修改，可随时一键还原</span>
           <Button variant="danger" disabled={locked} onClick={() => void undoLastCopilot()}><Undo2 size={14} />撤销上次对话操作</Button>
         </div>
       )}
 
-      {batches.length > 0 && <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+      {!asking && batches.length > 0 && <div className="flex flex-wrap items-center gap-2 border-t pt-3">
         <select aria-label="口语记账批次" className={cn(inputClass, 'min-w-0 flex-1')} value={batch} onChange={e => setSelected(e.target.value)}>
           {batches.map(id => <option key={id} value={id}>{id.startsWith('quick-') ? new Date(Number(id.split('-')[1])).toLocaleString('zh-CN') : '记账批次'} · {id.slice(-6)}</option>)}</select>
         <Button variant="danger" disabled={locked || !!drafts.length} onClick={() => void saveBooking(true)}><Undo2 size={16} />整批撤销</Button>
@@ -462,10 +554,14 @@ function QuickDialog({ close }: { close: () => void }) {
 }
 
 export function QuickBooking({ toolbar = false }: { toolbar?: boolean }) {
+  const { mode } = useLedger();
   const [open, setOpen] = useState(false);
-  if (toolbar) return <><button className="wealth-tool" aria-label="快速记账" title="AI 财务智能客服与快速记账" onClick={() => setOpen(true)}>
-    <AudioLines size={18} /><span>AI 客服 · 记账</span></button>
-    {open && createPortal(<QuickDialog close={() => setOpen(false)} />, document.body)}</>;
+  // Remount before reading or writing a different ledger's session, including while a reply is pending.
+  const storageKey = `spendlens.advisor.history.${mode}`;
+  const dialog = open && <QuickDialog key={storageKey} storageKey={storageKey} accountShortcut={!toolbar} close={() => setOpen(false)} />;
+  if (toolbar) return <><button className="wealth-tool" aria-label="快速记账" title="私人财务总监与快速记账" onClick={() => setOpen(true)}>
+    <AudioLines size={18} /><span>财务总监 · 记账</span></button>
+    {open && createPortal(dialog, document.body)}</>;
   return <><Button onClick={() => setOpen(true)}><AudioLines size={18} />口语记账</Button>
-    {open && <QuickDialog close={() => setOpen(false)} />}</>;
+    {dialog}</>;
 }

@@ -24,4 +24,6 @@ export * from './tasks';
 export * from './cardValue';
 export * from './recommendation';
 export * from './aiBrief';
+export * from './geminiClient';
+export * from './financialProfile';
 export * from './copilot';

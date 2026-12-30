@@ -236,7 +236,7 @@ describe('financial advisor provider boundary', () => {
 
   it.each([
     [gemini, true], [{ provider: 'ollama' }, true], [{ ...gemini, allowDataBrief: false }, false],
-    [{ provider: 'ollama', allowDataBrief: false }, false], [{ provider: 'gemini', geminiApiKey: '  ' }, false],
+    [{ provider: 'ollama', allowDataBrief: false }, false], [{ provider: 'local' }, false],
   ] as const)('avoids fetch and returns accurate local results when privacy or configuration requires it (%#)', async (config, privacyHidden) => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
@@ -262,7 +262,15 @@ describe('financial advisor provider boundary', () => {
     expect(request.contents).toHaveLength(13);
     expect(request.contents[0].parts[0].text).toBe('第1轮账单');
     expect(request.contents[1].parts[0].text).toBe('C01、C02');
-    expect(request.systemInstruction.parts[0].text).toContain('¥6,686.00');
+    const system = request.systemInstruction.parts[0].text;
+    expect(system).toContain('¥6,686.00');
+    expect(system).toMatch(/中国内地与香港.*私人财务总监.*结论 → 关键数据依据 → 可执行建议/);
+    expect(system).toMatch(/只读.*绝不声称已执行/);
+    const profile = JSON.parse(system.split('\n').pop());
+    expect(profile.cards).toHaveLength(DEMO_DATA.cards.filter(card => card.status === 'active').length);
+    expect(profile.spending12m.monthlyNet).toHaveLength(12);
+    expect(profile.workBooks[0].ref).toBe('W01');
+    expect(profile.coverage.quality).toBeDefined();
     expect(String(options!.body)).not.toMatch(/星海|星光超市|云帆|1001|第0轮|unit-test-placeholder/);
     expect(result.source).toBe('gemini');
     expect(result.answer).toBe('请先核对云帆银行 云帆旅行卡，再看星海银行 星海臻享白金卡。');
@@ -285,15 +293,29 @@ describe('financial advisor provider boundary', () => {
     expect(result).toMatchObject({ source: 'ollama', answer: '外单位垫付账本 结余为零。' });
   });
 
-  it('falls back on HTTP, transport and empty-response failures without exposing provider errors', async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(null, { status: 429 }))
-      .mockRejectedValueOnce(new Error('private provider error')).mockResolvedValueOnce(Response.json({ candidates: [] }));
+  it('keeps Ollama transport failures local without exposing provider errors', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('private provider error'));
     vi.stubGlobal('fetch', fetch);
-    for (const config of [gemini, { provider: 'ollama' } as const, gemini]) {
-      const result = await askFinancialAdvisor({ ...input, config });
-      expect(result).toMatchObject({ source: 'local', ...answerLocalQuestion(DEMO_DATA, today, unpaid) });
-      expect(result.hint).toContain('自动切换');
-      expect(result.hint).not.toContain('private');
-    }
+    const result = await askFinancialAdvisor({ ...input, config: { provider: 'ollama' } });
+    expect(result).toMatchObject({ source: 'local', ...answerLocalQuestion(DEMO_DATA, today, unpaid) });
+    expect(result.hint).toContain('自动切换');
+    expect(result.hint).not.toContain('private');
+  });
+
+  it.each([
+    ['missing_key', '填写'], ['rate_limited', '额度'], ['network', '网络'], ['empty_response', '未返回'], ['safety_blocked', '拦截'],
+  ])('reports Gemini %s explicitly and keeps the local result separate', async (kind, reason) => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    if (kind === 'network') fetch.mockRejectedValue(new Error(gemini.geminiApiKey));
+    if (kind === 'rate_limited') fetch.mockResolvedValue(new Response(null, { status: 429 }));
+    if (kind === 'empty_response') fetch.mockResolvedValue(Response.json({ candidates: [] }));
+    if (kind === 'safety_blocked') fetch.mockResolvedValue(Response.json({ candidates: [{ finishReason: 'SAFETY' }] }));
+    vi.stubGlobal('fetch', fetch);
+    const config = kind === 'missing_key' ? { ...gemini, geminiApiKey: ' ' } : gemini;
+    const result = await askFinancialAdvisor({ ...input, config });
+    expect(fetch).toHaveBeenCalledTimes(kind === 'missing_key' ? 0 : 1);
+    expect(result).toMatchObject({ failed: true, source: 'gemini', errorKind: kind, errorMessage: expect.stringContaining(reason),
+      answer: '', actions: [], highlights: [], localFallback: { source: 'local', ...answerLocalQuestion(DEMO_DATA, today, unpaid) } });
+    expect(JSON.stringify(result)).not.toContain(gemini.geminiApiKey);
   });
 });

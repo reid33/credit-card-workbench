@@ -5,6 +5,7 @@ import {
   addWorkBook,
   addWorkEntry,
   applyCopilotPlan,
+  askFinancialAdvisor,
   familyCashFlow,
   listWorkBooks,
   parseCopilotCommand,
@@ -15,6 +16,45 @@ import {
 
 describe('copilot natural language & multi-book work ledger', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('redacts both sides of Gemini history and restores active-card and work-book references after archived cards', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
+      candidates: [{ content: { parts: [{ text: 'C01 和 W01 需要复核。' }] } }],
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const data = { ...DEMO_DATA, cards: [DEMO_DATA.cards[6], ...DEMO_DATA.cards.slice(0, 6)],
+      workBooks: [{ id: 'private-book-id', name: '内部项目名称', kind: 'custom' as const }],
+      transactions: DEMO_DATA.transactions.map(row => ({ ...row, note: '保密交易备注' })) };
+    const result = await askFinancialAdvisor({
+      config: { provider: 'gemini', geminiApiKey: 'test-only-placeholder' }, privacyHidden: false, data, today: '2026-12-29',
+      question: '星海臻享白金卡和内部项目名称呢？星海工资卡、星光超市、保密交易备注、test-only-placeholder',
+      history: [
+        { source: 'gemini', question: '远岚经典卡 1007 保密交易备注', answer: '星海银行 星海臻享白金卡、内部项目名称' },
+        { source: 'local', question: '私密本地提问', answer: '本地结果' },
+        { source: 'gemini', question: '失败提问', answer: '', failed: true },
+      ],
+    });
+    const body = String(fetch.mock.calls[0][1]?.body);
+    expect(body).not.toMatch(/远岚|1007|星海|星光超市|保密交易备注|内部项目名称|private-book-id|失败提问|私密本地提问|test-only-placeholder/);
+    const contents = JSON.parse(body).contents;
+    expect(contents).toHaveLength(3);
+    expect(contents[1]).toEqual({ role: 'model', parts: [{ text: 'C01、W01' }] });
+    expect(contents[2].parts[0].text).toContain('C01和W01');
+    expect(result.answer).toBe('星海银行 星海臻享白金卡 和 内部项目名称 需要复核。');
+  });
+
+  it('keeps Gemini rule parsing in JSON mode with no advisor profile', async () => {
+    const text = JSON.stringify({ kind: 'learn_rule', pattern: '亲密付', beneficiary: 'spouse' });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ candidates: [{ content: { parts: [{ text }] } }] }));
+    vi.stubGlobal('fetch', fetch);
+    const plan = await parseCopilotCommand('所有亲密付算在老婆头上', DEMO_DATA, '2026-12-29', {
+      provider: 'gemini', geminiApiKey: 'test-only-placeholder',
+    });
+    expect(plan).toMatchObject({ kind: 'learn_rule', source: 'gemini', beneficiary: 'spouse' });
+    const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+    expect(body.generationConfig.responseMimeType).toBe('application/json');
+    expect(body.systemInstruction).toBeUndefined();
+  });
 
   it.each(['gemini', 'ollama'] as const)('keeps commands and book names local when sharing is disabled (%s)', async provider => {
     const fetch = vi.fn();

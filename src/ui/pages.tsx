@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Archive, Check, ChevronDown, Download, FileSpreadsheet, Filter, FolderOpen, Link2, Plus, RefreshCw, Save, Search, SlidersHorizontal, Trash2, Upload, WandSparkles } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { CATEGORIES, TRANSACTION_TYPES, appendTransactions, categoryRules, getBatchRevocationDependencies, isConfirmedExpense, markPossibleDuplicates, merchantSignature, needsCategory, validateRefundAllocation } from '../domain';
+import { CATEGORIES, TRANSACTION_TYPES, appendTransactions, categoryRules, getBatchRevocationDependencies, isConfirmedExpense, markPossibleDuplicates, needsCategory, validateRefundAllocation } from '../domain';
 import { CategoryDialog, LedgerTools } from './CategoryTools';
 import { BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingProfile } from '../domain';
 import { WorkTransfer } from './WorkLedger';
@@ -11,9 +11,11 @@ import { FeeFindings } from './FeeFindings';
 import { CardEntry, NumberInput, cents, field } from './CardEntry';
 import { CollectionGuide } from './CollectionGuide';
 import { billLast4, MailBillImporter, type ParsedMailBill } from './MailBillImporter';
+import { ImportPreflightPanel, MerchantColumnPicker } from './ImportPreflightPanel';
 import { BatchCardEditorModal, CardTransactionsModal } from './CardDetailPanel';
 import {
   buildRepaymentOverview, getFinancialFacts, checkCents, confirmProjectedStatement, daysUntil, parseMoneyToCents,
+  importBankKey, importSignature, isUnnamedExpense, remapMerchant, runImportPreflight, type ImportPreflight,
   parseStatementSummary, repaymentCountdown, spendingAccounts, statementCycle, statementTransactions, validDate,
 } from '../domain';
 import type { Card, Category, CoverageStatus, LedgerData, ProjectedStatement, RepaymentCard, Statement, StatementOverview, Transaction } from '../domain';
@@ -474,6 +476,8 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
   </div>;
 }
 
+type PreviewRow = { raw: RawImportedRow; parsed: ParsedImportRow; batchId: string };
+
 export function ImportPage() {
   const [params] = useSearchParams();
   const backup = params.get('tab') === 'backup';
@@ -481,7 +485,10 @@ export function ImportPage() {
   const { formatCents } = usePrivacy();
   type BackupPreview = BackupDiff & { raw: string };
   const [paste, setPaste] = useState('');
-  const [sourceRows, setSourceRows] = useState<ParsedImportRow[]>([]);
+  const [preview, setPreview] = useState<PreviewRow[]>([]);
+  const [merchantColumn, setMerchantColumn] = useState('');
+  const [acknowledged, setAcknowledged] = useState<ImportPreflight>();
+  const [importing, setImporting] = useState(false);
   const [summaries, setSummaries] = useState<Array<NonNullable<ReturnType<typeof parseStatementSummary>> & { last4?: string }>>([]);
   const [rawContent, setRawContent] = useState('');
   const [sourceName, setSourceName] = useState('粘贴导入');
@@ -496,16 +503,41 @@ export function ImportPage() {
   const [fileReports, setFileReports] = useState<Array<{ name: string; count: number; error?: string }>>([]);
   const [diskHealth, setDiskHealth] = useState<LocalDiskHealth | null>(null);
   useEffect(() => { void probeLocalDisk().then(setDiskHealth); }, []);
+  const repairRows = useMemo(() => preview.filter(row => isUnnamedExpense(row.parsed)).map(row => row.raw), [preview]);
+  const sourceRows = useMemo(() => {
+    const rules = categoryRules(data);
+    return preview.map(({ raw, parsed }) => remapMerchant(parsed, raw, merchantColumn, data.settings, rules));
+  }, [preview, merchantColumn, data]);
   const duplicateIndexes = useMemo(() => {
-    const seen = new Set(data.transactions.map(merchantSignature));
+    const seen = new Set(data.transactions.map(importSignature));
     const duplicates = new Set<number>();
     sourceRows.forEach((row, index) => {
-      const signature = merchantSignature({ ...row, cardId });
+      const signature = importSignature({ ...row, cardId });
       if (seen.has(signature)) duplicates.add(index);
       else seen.add(signature);
     });
     return duplicates;
   }, [data.transactions, sourceRows, cardId]);
+  const kept = useMemo(() => sourceRows.filter((_, i) => duplicatePolicy[i] ?? !duplicateIndexes.has(i)),
+    [sourceRows, duplicatePolicy, duplicateIndexes]);
+  const preflight = useMemo(() => {
+    // A failed merchant mapping can itself cause duplicate signatures. Include
+    // automatic matches for diagnosis, but honour explicit exclusions immediately.
+    const transactions = sourceRows.flatMap((row, i) => duplicatePolicy[i] === false ? []
+      : rowsToTransactions([row], cardId, preview[i].batchId, data.settings, () => `preview-${i}`));
+    return runImportPreflight(data, {
+      transactions,
+      statements: summaries.map(item => ({ ...item, cardId })),
+    }, repository.today);
+  }, [data, cardId, preview, sourceRows, duplicatePolicy, summaries, repository.today]);
+  const canImport = !importing && !batchParsing && !!cardId && !!(kept.length || summaries.length)
+    && (preflight.okToCommit || acknowledged === preflight);
+  function resetPreview(rows: PreviewRow[] = []) {
+    setPreview(rows);
+    setMerchantColumn('');
+    setDuplicatePolicy({});
+    setAcknowledged(undefined);
+  }
   // The table receives decorated cells; signatures and persistence use the original parsed values.
   const parsedRows = useMemo(() => sourceRows.map(row => ({
     ...row,
@@ -523,23 +555,37 @@ export function ImportPage() {
     setSummaries(drafts);
     if (bills.length) {
       const last4 = billLast4(bills[0]);
-      const bank = bills[0].bankName?.replace(/银行$/, '');
-      const active = data.cards.filter(card => card.status === 'active');
-      const match = active.find(card => last4 && card.last4 === last4)
-        ?? active.find(card => bank && (card.bankName.includes(bank) || card.cardName.includes(bank)));
-      if (match) setCardId(match.id);
+      const bank = importBankKey(bills[0].bankName);
+      const matches = data.cards.filter(card => card.status === 'active' && last4 && card.last4 === last4
+        && bank && importBankKey(card.bankName) === bank);
+      setCardId(matches.length === 1 ? matches[0].id : '');
     }
     return drafts.length;
   }
   const readRows = (rows: RawImportedRow[], name: string, content: string, bills: ParsedMailBill[] = []) => {
     try {
-      const parsed = parseImportedRows(rows, data.settings, name, categoryRules(data));
+      const rules = categoryRules(data);
+      const sources = bills.length ? bills.map(bill => bill.rows) : [rows];
+      const parsed = sources.flatMap((source, index) => {
+        const nonempty = source.filter(row => Object.values(row).some(Boolean));
+        return parseImportedRows(nonempty, data.settings, name, rules).map((item, i) =>
+          ({ raw: nonempty[i], parsed: item, batchId: `preview-${index}` }));
+      });
       const count = previewBills(bills);
-      setSourceRows(parsed); setRawContent(content); setSourceName(name); setDuplicatePolicy({});
+      resetPreview(parsed);
+      setRawContent(content); setSourceName(name);
       notify(`已解析 ${parsed.length} 行${count ? `、${count} 份账单摘要` : ''}，请检查映射与疑似重复`);
     } catch (error) { notify(error instanceof Error ? error.message : '解析失败', 'error'); }
   };
-  const parsePaste = () => { try { const rows = paste.trim().startsWith('|') ? parseMarkdownTable(paste) : paste.trim().split(/\r?\n/).map((line) => line.split(/\t|,/)).map((cells) => Object.fromEntries(['日期', '账期', '商户', '金额', '类型', '分类', '来源'].map((key, index) => [key, cells[index] ?? '']))); readRows(rows, '表格粘贴', paste); } catch (error) { notify(error instanceof Error ? error.message : '粘贴解析失败', 'error'); } };
+  const parsePaste = () => {
+    if (paste.trim().startsWith('|')) return readRows(parseMarkdownTable(paste), '表格粘贴', paste);
+    const lines = paste.trim().split(/\r?\n/).map(line => line.split(/\t|,/));
+    const hasHeaders = lines[0].some(cell => /日期|交易时间|交易日|付款时间|date/i.test(cell))
+      && lines[0].some(cell => /金额|amount/i.test(cell));
+    const headers = hasHeaders ? lines.shift()!.map(key => key.trim()) : ['日期', '账期', '商户', '金额', '类型', '分类', '来源'];
+    const rows = lines.map(cells => Object.fromEntries(cells.map((cell, i) => [headers[i] || `第 ${i + 1} 列`, cell])));
+    readRows(rows, '表格粘贴', paste);
+  };
   const parseSpreadsheetToRows = async (file: File): Promise<RawImportedRow[]> => {
     const buffer = await file.arrayBuffer();
     let workbook: XLSX.WorkBook;
@@ -583,11 +629,11 @@ export function ImportPage() {
     }
     setBatchParsing(true);
     const reports: Array<{ name: string; count: number; error?: string }> = [];
-    const mergedParsed: ParsedImportRow[] = [];
+    const mergedParsed: PreviewRow[] = [];
     const bills: ParsedMailBill[] = [];
     const rules = categoryRules(data);
     try {
-      for (const file of supported) {
+      for (const [index, file] of supported.entries()) {
         try {
           let rawRows: RawImportedRow[] = [];
           let hasSummary = false;
@@ -616,7 +662,7 @@ export function ImportPage() {
             try {
               const items = parseImportedRows([single], data.settings, file.name, rules);
               if (items.length && items[0].amountCents > 0) {
-                mergedParsed.push(...items);
+                mergedParsed.push({ raw: single, parsed: items[0], batchId: `file-${index}` });
                 fileOk += items.length;
               }
             } catch {
@@ -631,10 +677,9 @@ export function ImportPage() {
       }
       setFileReports(reports);
       const summaryCount = previewBills(bills);
-      setSourceRows(mergedParsed);
+      resetPreview(mergedParsed);
       setRawContent(supported.map(f => `${f.name}:${f.size}:${f.lastModified}`).join('|'));
       setSourceName(supported.length === 1 ? supported[0].name : `批量文件（${supported.length} 个）`);
-      setDuplicatePolicy({});
       setFileInputKey(v => v + 1);
       const okFiles = reports.filter(r => !r.error).length;
       if (mergedParsed.length > 0 || summaryCount) {
@@ -675,8 +720,7 @@ export function ImportPage() {
     return Array.from(dt.files ?? []);
   };
   const importRows = async () => {
-    const kept = sourceRows.filter((_, index) => duplicatePolicy[index] ?? !duplicateIndexes.has(index));
-    if ((!kept.length && !summaries.length) || !cardId) { notify('请选择卡片及要导入的账单或流水', 'error'); return; }
+    if (!canImport) return;
     if (summaries.length) {
       const card = data.cards.find(item => item.id === cardId && item.status === 'active');
       if (!card || summaries.some(item => item.last4 && item.last4 !== card.last4)) {
@@ -687,13 +731,15 @@ export function ImportPage() {
     const batchId = uid('batch');
     const transactions = rowsToTransactions(kept, cardId, batchId, data.settings);
     const batch = { id: batchId, createdAt: new Date().toISOString(), sourceName, fingerprint: fileFingerprint(rawContent), transactionIds: transactions.map(item => item.id), status: 'active' as const };
+    setImporting(true);
     try {
       let next = transactions.length ? { ...appendTransactions(data, transactions), importBatches: [...data.importBatches, batch] } : data;
       for (const summary of summaries) next = confirmProjectedStatement(next, { ...summary, cardId });
       await updateData(next);
-      setSourceRows([]); setSummaries([]); setPaste(''); setFileInputKey(value => value + 1);
+      resetPreview(); setSummaries([]); setPaste(''); setFileInputKey(value => value + 1);
       notify(`已导入 ${transactions.length} 笔${summaries.length ? `，同步 ${summaries.length} 份正式账单` : `，批次 ${batchId.slice(-8)}`}`);
     } catch (reason) { notify(reason instanceof Error ? reason.message : '导入保存失败，请重试', 'error'); }
+    finally { setImporting(false); }
   };
   const exportBackup = async () => { const json = await repository.exportJson(data); const url = URL.createObjectURL(new Blob([json], { type: 'application/json' })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `credit-card-workbench-${new Date().toISOString().slice(0, 10)}.json`; anchor.click(); URL.revokeObjectURL(url); notify('JSON 备份已生成'); };
   const loadBackup = async (file: File) => {
@@ -710,7 +756,7 @@ export function ImportPage() {
       const result = await repository.importJson(backupDiff.raw, data);
       if (onRestored) onRestored(result.data);
       else await updateData(result.data);
-      setBackupDiff(undefined); setSourceRows([]); setSummaries([]);
+      setBackupDiff(undefined); resetPreview(); setSummaries([]);
       setCardId(spendingAccounts(result.data).find(card => card.status === 'active')?.id ?? '');
       notify('备份已恢复，恢复前快照已在内存中保留至本次页面会话');
     } catch (error) { notify(error instanceof Error ? error.message : '恢复失败', 'error'); }
@@ -771,6 +817,7 @@ export function ImportPage() {
           <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50 p-4">
             <Field label="当前导入目标账户">
               <select className={inputClass} value={cardId} onChange={e => { setCardId(e.target.value); setDuplicatePolicy({}); }}>
+                <option value="" disabled>请选择导入目标账户</option>
                 {spendingAccounts(data).filter(card => card.status === 'active').map(card => <option key={card.id} value={card.id}>{card.cardName} · {card.last4}</option>)}
               </select>
             </Field>
@@ -823,7 +870,25 @@ export function ImportPage() {
       </CardSurface>
       <CardSurface><SectionHeading title="分类学习" description={`已有 ${categoryRules(data).length} 条规则，可指认消费并回溯匹配历史流水。`} /><LedgerTools rulesOnly /></CardSurface>
     </div>}
-    {!backup && (parsedRows.length > 0 || summaries.length > 0) && <CardSurface><SectionHeading eyebrow="step 2" title="预览、映射与去重确认" description={`已解析 ${parsedRows.length} 行 · 文件指纹 ${fileFingerprint(rawContent)} · 仅高亮疑似重复，不会自动删除。`} action={<Button onClick={importRows}><Save size={16} />导入已勾选数据</Button>} />
+    {!backup && (parsedRows.length > 0 || summaries.length > 0) && <CardSurface><SectionHeading eyebrow="step 2" title="预览、映射与去重确认" description={`已解析 ${parsedRows.length} 行 · 已勾选 ${kept.length} 笔 · 文件指纹 ${fileFingerprint(rawContent)} · 疑似重复默认不勾选。`} action={<Button onClick={importRows} disabled={!canImport}><Save size={16} />导入已勾选数据</Button>} />
+      <div className="mb-4">
+        {!cardId && <p className="mb-2 text-sm font-bold text-amber-800">请先在上方选择目标账户，或使用邮箱一键导入建卡。</p>}
+        <ImportPreflightPanel report={preflight}>
+          {repairRows.length > 0 && <MerchantColumnPicker rows={repairRows} column={merchantColumn}
+            onChange={column => { setMerchantColumn(column); setDuplicatePolicy({}); }} />}
+          {preflight.hasBlocking && <div className="flex flex-wrap items-center gap-3">
+            <Button variant="soft" disabled={!summaries.length && kept.every(isUnnamedExpense)} onClick={() => {
+              const policy = { ...duplicatePolicy };
+              sourceRows.forEach((row, i) => { if (isUnnamedExpense(row)) policy[i] = false; });
+              setDuplicatePolicy(policy);
+            }}>仅勾选非异常行</Button>
+            <label className="flex items-center gap-2 font-bold text-red-800">
+              <input type="checkbox" checked={acknowledged === preflight} onChange={e => setAcknowledged(e.target.checked ? preflight : undefined)} />
+              我已知晓，仍要强行导入已勾选数据
+            </label>
+          </div>}
+        </ImportPreflightPanel>
+      </div>
       {summaries.length > 0 && <div className="mb-3 space-y-1 rounded-xl bg-slate-50 p-3 text-sm">
         <p className="font-bold">以下摘要将同步为正式账单，已导入的流水无需重复勾选。</p>
         {summaries.map((summary, index) => <p key={index}>{summary.period}{summary.last4 && ` · 尾号 ${summary.last4}`} · 应还 {formatCents(summary.balanceCents)} · {summary.dueDate ? `到期 ${summary.dueDate}` : '按卡片账期推算到期日'}</p>)}

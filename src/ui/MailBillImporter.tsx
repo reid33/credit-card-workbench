@@ -1,10 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, FileUp, Mail, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
-import { appendTransactions, categoryRules, confirmProjectedStatement, merchantSignature, parseStatementSummary, type Card } from '../domain';
-import { fileFingerprint, parseImportedRows, rowsToTransactions, type RawImportedRow } from '../domain/importers';
+import {
+  appendTransactions, categoryRules, confirmProjectedStatement, documentNeedsReview, importBankKey,
+  isSuspectedMiscFee, isUnnamedExpense, parseStatementSummary, remapMerchant, runImportPreflight, selectImportDocuments,
+  type Card, type ImportDocument, type ImportStatement, type LedgerData, type PreflightIssue,
+} from '../domain';
+import { fileFingerprint, parseImportedRows, rowsToTransactions, type ParsedImportRow, type RawImportedRow } from '../domain/importers';
 import { probeLocalDisk, type LocalDiskHealth } from '../storage';
-import { Badge, Button, CardSurface, Field, inputClass, SectionHeading } from './components';
+import { Badge, Button, CardSurface, Field, inputClass, Modal, SectionHeading } from './components';
+import { ImportPreflightPanel, MerchantColumnPicker } from './ImportPreflightPanel';
 import { useLedger } from './context';
+import { usePrivacy } from './privacy';
 
 const BANK_COLORS: Record<string, string> = {
   招商银行: '#C8161D',
@@ -63,12 +69,105 @@ export function billLast4(bill: ParsedMailBill) {
   return valid(bill.cardLast4) ? bill.cardLast4 : bill.rows.find(row => valid(row.cardLast4))?.cardLast4;
 }
 
+interface StagedBill {
+  bill: ParsedMailBill;
+  batchId: string;
+  rows: Array<{ raw: RawImportedRow; parsed: ParsedImportRow; cardId: string }>;
+  statement?: ImportStatement;
+  error?: string;
+}
+
+interface MailDraft {
+  base: LedgerData;
+  sources: StagedBill[];
+  newCards: Card[];
+}
+
+interface MailChoices {
+  columns: Record<string, string>;
+  targets: Record<string, string>;
+}
+
+interface MailDocument extends ImportDocument {
+  bill: ParsedMailBill;
+}
+
+function stageMail(data: LedgerData, selected: ParsedMailBill[]): MailDraft {
+  const newCards: Card[] = [];
+  const rules = categoryRules(data);
+  function resolveCard(bankName: string, last4 = '0000') {
+    const bank = importBankKey(bankName);
+    const matches = (card: Card) => card.status === 'active' && importBankKey(card.bankName) === bank && card.last4 === last4;
+    // A tail alone, an unknown tail or an ambiguous match cannot identify an existing account.
+    const known = bank && last4 !== '0000' ? data.cards.filter(matches) : [];
+    if (known.length === 1) return known[0].id;
+    const staged = newCards.find(matches);
+    if (staged) return staged.id;
+    const id = `card-${crypto.randomUUID().slice(0, 8)}`;
+    newCards.push({ id, bankName, cardName: `${bankName}信用卡`, last4, creditLimitCents: 0,
+      tags: ['邮箱自动建卡', '待补额度与年费'], status: 'active', themeColor: BANK_COLORS[bankName] ?? '#2157A5' });
+    return id;
+  }
+
+  const sources = selected.map((bill, index): StagedBill => {
+    const batchId = `mail-${index}`;
+    try {
+      const raw = bill.rows.filter(row => Object.values(row).some(Boolean));
+      const parsed = parseImportedRows(raw, data.settings, `${bill.bankName} ${bill.billingMonth}`, rules);
+      const summary = parseStatementSummary(bill);
+      if (!parsed.length && !summary) throw new Error('未识别到有效明细或账单摘要');
+      const tail = billLast4(bill);
+      const statement = summary && { ...summary, cardId: resolveCard(bill.bankName, tail) };
+      const rows = parsed.map((item, i) => {
+        const value = raw[i].cardLast4;
+        const rowTail = value && /^\d{4}$/.test(value) && value !== '0000' ? value : tail;
+        return { raw: raw[i], parsed: item, cardId: resolveCard(bill.bankName, rowTail) };
+      });
+      return { bill, batchId, rows, statement };
+    } catch (err) {
+      return { bill, batchId, rows: [], error: err instanceof Error ? err.message : '账单解析失败' };
+    }
+  });
+  return { base: data, sources, newCards };
+}
+
+function checkMail(draft: MailDraft, choices: MailChoices, today: string) {
+  const { base, sources, newCards } = draft;
+  const rules = categoryRules(base);
+  const target = (id: string) => choices.targets[id] || id;
+  const documents: MailDocument[] = sources.filter(source => !source.error).map(({ bill, batchId, rows, statement }) => ({
+    bill, batchId,
+    creditLimitCents: bill.creditLimit && bill.creditLimit >= 100 ? Math.round(bill.creditLimit * 100) : 0,
+    statement: statement && { ...statement, cardId: target(statement.cardId) },
+    transactions: rows.flatMap(({ raw, parsed, cardId }) => {
+      const row = remapMerchant(parsed, raw, choices.columns[batchId], base.settings, rules);
+      return rowsToTransactions([row], target(cardId), batchId, base.settings);
+    }),
+  }));
+  const report = runImportPreflight(base, {
+    transactions: documents.flatMap(doc => doc.transactions),
+    statements: documents.flatMap(doc => doc.statement ? [doc.statement] : []),
+    newCards: newCards.filter(card => target(card.id) === card.id),
+  }, today);
+  const unresolved = report.issues.filter(issue => issue.code !== 'POTENTIAL_DUPLICATE_CARD' || !choices.targets[issue.cardId]);
+  const healthy = documents.filter(doc => !documentNeedsReview(doc, unresolved));
+  return { report, documents, healthy };
+}
+
+interface MailReview {
+  draft: MailDraft;
+  choices: MailChoices;
+  cardWarnings: PreflightIssue[];
+  plan: ReturnType<typeof checkMail>;
+}
+
 export function MailBillImporter({
   onLoadRows,
 }: {
   onLoadRows: (rows: RawImportedRow[], sourceName: string, fingerprintSeed: string, bills: ParsedMailBill[]) => void;
 }) {
-  const { data, updateData, notify } = useLedger();
+  const { data, updateData, notify, repository } = useLedger();
+  const { text } = usePrivacy();
   const [health, setHealth] = useState<LocalDiskHealth | null>(null);
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
   const [presets, setPresets] = useState<Record<string, MailPreset>>({});
@@ -89,6 +188,7 @@ export function MailBillImporter({
   const [months, setMonths] = useState('12');
   const [fetching, setFetching] = useState(false);
   const [autoImporting, setAutoImporting] = useState(false);
+  const [review, setReview] = useState<MailReview>();
   const [bills, setBills] = useState<ParsedMailBill[]>([]);
   const [checkedBills, setCheckedBills] = useState<Record<string, boolean>>({});
   const [emlBusy, setEmlBusy] = useState(false);
@@ -254,107 +354,75 @@ export function MailBillImporter({
       notify('请先勾选含明细或本期应还金额的账单', 'error');
       return;
     }
-    setAutoImporting(true);
     try {
-      const nextCards = data.cards.map(card => ({ ...card }));
-      let nextData = { ...data, cards: nextCards };
-      let createdCards = 0;
-
-      const ensureCard = (bankName: string, rawLast4?: string, billLimit?: number | null): string => {
-        const cleanLast4 = (rawLast4 && /^\d{4}$/.test(rawLast4)) ? rawLast4 : '0000';
-        const shortBank = bankName.replace(/银行$/, '');
-        const realLimitCents = billLimit && billLimit >= 100 ? Math.round(billLimit * 100) : 0;
-        // 1. 先按银行 + 尾号精确匹配
-        let found = nextCards.find(c =>
-          c.status === 'active'
-          && c.last4 === cleanLast4
-          && (c.bankName.includes(shortBank) || shortBank.includes(c.bankName.replace(/银行$/, ''))),
-        );
-        // 2. 若账单带真实4位尾号，也允许按尾号匹配已有卡
-        if (!found && cleanLast4 !== '0000') {
-          found = nextCards.find(c => c.status === 'active' && c.last4 === cleanLast4);
-        }
-        // 3. 若账单无尾号，匹配该银行任意已有活跃卡
-        if (!found && cleanLast4 === '0000') {
-          found = nextCards.find(c => c.status === 'active' && (c.bankName.includes(shortBank) || c.cardName.includes(shortBank)));
-        }
-        if (found) {
-          if (realLimitCents > 0 && found.creditLimitCents === 0) {
-            found.creditLimitCents = realLimitCents;
-          }
-          return found.id;
-        }
-
-        const newCard: Card = {
-          id: `card-${crypto.randomUUID().slice(0, 8)}`,
-          bankName,
-          cardName: `${bankName}信用卡`,
-          last4: cleanLast4,
-          creditLimitCents: realLimitCents,
-          tags: realLimitCents > 0 ? ['邮箱自动建卡', '待补年费规则'] : ['邮箱自动建卡', '待补额度与年费'],
-          status: 'active',
-          themeColor: BANK_COLORS[bankName] ?? '#2157A5',
-        };
-        nextCards.push(newCard);
-        createdCards++;
-        return newCard.id;
-      };
-
-      const rules = categoryRules(data);
-      const seen = new Set(data.transactions.map(merchantSignature));
-      const batchId = `batch-${crypto.randomUUID().slice(0, 8)}`;
-      const allNewTransactions = [];
-      const syncedStatements = new Set<string>();
-      let skippedDuplicates = 0;
-
-      for (const bill of selected) {
-        const last4 = billLast4(bill);
-        const summary = parseStatementSummary(bill);
-        if (summary) {
-          const cardId = ensureCard(bill.bankName, last4, bill.creditLimit);
-          nextData = confirmProjectedStatement(nextData, { ...summary, cardId });
-          syncedStatements.add(`${cardId}:${summary.period}`);
-        }
-        const parsed = parseImportedRows(bill.rows, data.settings, `${bill.bankName} ${bill.billingMonth}`, rules);
-        for (let i = 0; i < parsed.length; i++) {
-          const row = parsed[i];
-          const rowLast4 = bill.rows[i]?.cardLast4 || last4;
-          const cardId = ensureCard(bill.bankName, rowLast4, bill.creditLimit);
-          const sig = merchantSignature({ ...row, cardId });
-          if (seen.has(sig)) {
-            skippedDuplicates++;
-            continue;
-          }
-          seen.add(sig);
-          const txs = rowsToTransactions([row], cardId, batchId, data.settings).map(t => ({
-            ...t,
-            // 银行官方电子账单导入的普通消费默认为已自动通过，不制造海量虚假“待核实/异常”告警
-            reviewStatus: 'auto_pass' as const,
-          }));
-          allNewTransactions.push(...txs);
-        }
-      }
-
-      if (!allNewTransactions.length && createdCards === 0 && !syncedStatements.size) {
-        notify(`所选 ${selected.length} 封账单中的所有流水均已导入过（跳过 ${skippedDuplicates} 笔重复）`);
+      const draft = stageMail(data, selected);
+      const choices = { columns: {}, targets: {} };
+      const plan = checkMail(draft, choices, repository.today);
+      if (plan.report.hasBlocking || plan.report.issues.some(issue => issue.severity === 'warn') || plan.documents.length < selected.length) {
+        const cardWarnings = plan.report.issues.filter(issue => issue.code === 'POTENTIAL_DUPLICATE_CARD');
+        setReview({ draft, choices, plan, cardWarnings });
         return;
       }
+      await saveMail(draft, plan.documents);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '一键导入失败', 'error');
+    }
+  }
 
-      if (allNewTransactions.length) {
+  function recheckMail(choices: MailChoices) {
+    if (!review) return;
+    setReview({ ...review, choices, plan: checkMail(review.draft, choices, repository.today) });
+  }
+
+  async function saveMail(draft: MailDraft, documents: MailDocument[]) {
+    if (!documents.length || autoImporting) return;
+    if (draft.base !== data) {
+      setReview(undefined);
+      notify('账本已变化，请重新预检所选账单', 'error');
+      return;
+    }
+    setAutoImporting(true);
+    try {
+      const { cards, createdCount, transactions, statements, duplicateRows } = selectImportDocuments(data, draft.newCards, documents);
+      if (!transactions.length && !createdCount && !statements.length) {
+        setReview(undefined);
+        notify(`所选 ${documents.length} 封账单中的所有流水均已导入过（跳过 ${duplicateRows} 笔重复）`);
+        return;
+      }
+      let nextData = { ...data, cards };
+      const syncedStatements = new Set<string>();
+      for (const statement of statements) {
+        nextData = confirmProjectedStatement(nextData, statement);
+        syncedStatements.add(`${statement.cardId}:${statement.period}`);
+      }
+
+      if (transactions.length) {
+        const batchId = `batch-${crypto.randomUUID().slice(0, 8)}`;
+        const additions = transactions.map(row => ({ ...row, importBatchId: batchId }));
         const batch = {
           id: batchId,
           createdAt: new Date().toISOString(),
-          sourceName: `邮箱一键导入（${selected.length} 封账单）`,
-          fingerprint: fileFingerprint(selected.map(b => b.id).join(',')),
-          transactionIds: allNewTransactions.map(t => t.id),
+          sourceName: `邮箱一键导入（${documents.length} 封账单）`,
+          fingerprint: fileFingerprint(documents.map(doc => doc.bill.id).join(',')),
+          transactionIds: additions.map(t => t.id),
           status: 'active' as const,
         };
-        nextData = { ...appendTransactions(nextData, allNewTransactions), importBatches: [...data.importBatches, batch] };
+        nextData = { ...appendTransactions(nextData, additions), importBatches: [...data.importBatches, batch] };
       }
       await updateData(nextData);
+      setReview(undefined);
+      const paused = draft.sources.length - documents.length;
+      const smallFees = transactions.filter(isSuspectedMiscFee).length;
+      if (paused) setCheckedBills(prev => {
+        const next = { ...prev };
+        documents.forEach(doc => { next[doc.bill.id] = false; });
+        return next;
+      });
       notify(
-        `导入完成！新建 ${createdCards} 张卡，同步 ${syncedStatements.size} 份正式账单，新增 ${allNewTransactions.length} 笔流水`
-        + (skippedDuplicates > 0 ? `（自动跳过 ${skippedDuplicates} 笔重复）` : ''),
+        `导入完成！新建 ${createdCount} 张卡，同步 ${syncedStatements.size} 份正式账单，新增 ${transactions.length} 笔流水`
+        + (duplicateRows > 0 ? `（自动跳过 ${duplicateRows} 笔重复）` : '')
+        + (smallFees ? `，${smallFees} 笔小额年费疑似短信费或杂费，请核对原账单` : '')
+        + (paused ? `，另有 ${paused} 封已暂停，仍保留勾选` : ''),
       );
     } catch (err) {
       notify(err instanceof Error ? err.message : '一键导入失败', 'error');
@@ -522,6 +590,44 @@ export function MailBillImporter({
           </div>
         </div>
       )}
+      {review && <Modal wide title="邮箱账单 · 导入前体检" onClose={() => { if (!autoImporting) setReview(undefined); }}>
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">共 {review.draft.sources.length} 封，健康 {review.plan.healthy.length} 封，
+            暂停 {review.draft.sources.length - review.plan.healthy.length} 封。取消不会写入卡片、账单或流水。</p>
+          {review.plan.documents.length > 0 && <ImportPreflightPanel report={review.plan.report} />}
+          {review.cardWarnings.map(issue => <Field key={issue.id} label={`${issue.title} · 选择归属`}>
+            <select className={inputClass} value={review.choices.targets[issue.cardId] ?? ''} disabled={autoImporting}
+              onChange={e => recheckMail({ ...review.choices, targets: { ...review.choices.targets, [issue.cardId]: e.target.value } })}>
+              <option value="">待确认（全部导入时保留为独立新卡）</option>
+              <option value={issue.cardId}>保留为独立新卡</option>
+              {issue.existingCards?.map(card => <option key={card.id} value={card.id}>
+                并入已有卡 · {card.cardName} · 尾号 {card.last4}（{card.rowCount} 笔）
+              </option>)}
+            </select>
+          </Field>)}
+          {review.draft.sources.map(source => {
+            const { batchId, bill, error } = source;
+            const paused = !review.plan.healthy.some(doc => doc.batchId === batchId);
+            const column = review.choices.columns[batchId] ?? '';
+            if (!paused && !column) return null;
+            const repairRows = source.rows.filter(row => isUnnamedExpense(row.parsed)).map(row => row.raw);
+            return <div key={batchId} className="space-y-2 rounded-xl border border-slate-200 p-3 text-xs">
+              <p className="font-bold"><Badge tone={paused ? 'amber' : 'green'}>{paused ? '已暂停' : '已修正'}</Badge>{' '}
+                {bill.bankName} · {bill.billingMonth} · {text(bill.subject)}</p>
+              {error && <p className="text-red-700">{text(error)}，请检查原件后重新载入。</p>}
+              {repairRows.length > 0 && <MerchantColumnPicker rows={repairRows} column={column}
+                onChange={value => recheckMail({ ...review.choices, columns: { ...review.choices.columns, [batchId]: value } })} />}
+            </div>;
+          })}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" disabled={autoImporting} onClick={() => setReview(undefined)}>取消</Button>
+            <Button disabled={autoImporting || !review.plan.healthy.length}
+              onClick={() => void saveMail(review.draft, review.plan.healthy)}>仅导入健康账单（{review.plan.healthy.length} 封）</Button>
+            <Button variant="danger" disabled={autoImporting || review.plan.documents.length !== review.draft.sources.length}
+              onClick={() => void saveMail(review.draft, review.plan.documents)}>我已知晓，仍然全部导入</Button>
+          </div>
+        </div>
+      </Modal>}
     </CardSurface>
   );
 }

@@ -23,6 +23,7 @@ export interface BackupDiff {
 export interface LedgerRepository {
   readonly mode: StorageMode;
   load(): Promise<LedgerData>;
+  reload(): Promise<LedgerData>;
   save(data: LedgerData): Promise<void>;
   resetDemo(): Promise<LedgerData>;
   getRecoverySnapshot(): Promise<string | undefined>;

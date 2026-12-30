@@ -6,14 +6,14 @@ import { CATEGORIES, TRANSACTION_TYPES, appendTransactions, categoryRules, getBa
 import { CategoryDialog, LedgerTools } from './CategoryTools';
 import { BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingProfile } from '../domain';
 import { WorkTransfer } from './WorkLedger';
-import { BankOptions } from './QuickBooking';
+import { PaymentFields, QuickRepayment, RepaymentBadge } from './QuickRepayment';
 import { CardEntry, NumberInput, cents, field } from './CardEntry';
 import { CollectionGuide } from './CollectionGuide';
-import { MailBillImporter } from './MailBillImporter';
+import { billLast4, MailBillImporter, type ParsedMailBill } from './MailBillImporter';
 import { AnnualFeeBanner, BatchCardEditorModal, CardTransactionsModal } from './CardDetailPanel';
 import {
-  buildRepaymentOverview, checkCents, confirmProjectedStatement, markStatementPaid, parseMoneyToCents,
-  recordStatementPayment, spendingAccounts, statementCycle, statementTransactions, validDate,
+  buildRepaymentOverview, checkCents, confirmProjectedStatement, daysUntil, parseMoneyToCents,
+  parseStatementSummary, recordStatementPayment, repaymentCountdown, spendingAccounts, statementCycle, statementTransactions, validDate,
 } from '../domain';
 import type { Card, Category, CoverageStatus, LedgerData, ProjectedStatement, RepaymentCard, Statement, StatementOverview, Transaction } from '../domain';
 import { importedReviewStatus, parseImportedRows, parseMarkdownTable, rowsToTransactions, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
@@ -105,24 +105,13 @@ export function CardsPage() {
   </div>;
 }
 
-function PaymentFields() {
-  const { repository } = useLedger();
-  return <>
-    <Field label="还款日期"><input className={inputClass} type="date" name="paidDate" required defaultValue={repository.today} max={repository.today} /></Field>
-    <Field label="扣款账户（可选）"><select className={inputClass} name="bankAccountId">
-      <option value="">仅声明还款，不扣减账户余额</option><BankOptions />
-    </select></Field>
-    <p className="text-xs leading-5 text-slate-500 sm:col-span-2">选择储蓄卡会同时记一笔账户划转。核实银行入账后，可在还款记录中升级原声明。</p>
-  </>;
-}
-
-function StatementForm({ cardId, projection, payNow, close }: {
-  cardId: string; projection?: ProjectedStatement; payNow?: boolean; close: () => void;
+function StatementForm({ cardId, projection, close }: {
+  cardId: string; projection?: ProjectedStatement; close: () => void;
 }) {
   const { data, repository } = useLedger();
   const { formatCents } = usePrivacy();
   const [params] = useSearchParams();
-  const title = payNow ? '确认并标记已还清 ✓' : projection ? '确认生成本期账单' : '手工新增账单摘要';
+  const title = projection ? '确认生成本期账单' : '手工新增账单摘要';
   return <CardEntry title={title} close={close} build={form => {
     const id = projection ? cardId : field(form, 'cardId');
     const period = projection?.period ?? field(form, 'period');
@@ -135,10 +124,6 @@ function StatementForm({ cardId, projection, payNow, close }: {
       minimumPaymentCents: field(form, 'minimum') ? cents(form, 'minimum') : 0,
       note: field(form, 'note') || (projection ? '按账单周期与流水核对建档' : undefined),
     });
-    if (payNow) {
-      const statement = next.statements.find(matches)!;
-      return markStatementPaid(next, statement.id, field(form, 'paidDate'), field(form, 'bankAccountId') || undefined);
-    }
     if (projection) return next;
     const balanceAsOf = field(form, 'balanceAsOf') || undefined;
     const remainingAmountAsOfCents = field(form, 'remaining') ? checkCents(cents(form, 'remaining')) : undefined;
@@ -154,14 +139,14 @@ function StatementForm({ cardId, projection, payNow, close }: {
   }}>
     {projection ? <div className="rounded-xl bg-blue-50 p-3 text-sm sm:col-span-2">
       <p className="font-bold">{cardName(data, cardId)} · {projection.period} 账单</p>
-      <p className="mt-1 text-xs leading-5 text-slate-600">{projection.transactionCount} 笔流水预估待还 {formatCents(projection.balanceCents)}，请按银行 App 核对金额与到期日。{payNow && '保存后将按填写金额登记还清。'}</p>
+      <p className="mt-1 text-xs leading-5 text-slate-600">{projection.transactionCount} 笔流水预估待还 {formatCents(projection.balanceCents)}，请按银行 App 核对金额与到期日。</p>
     </div> : <>
       <Field label="卡片"><select className={inputClass} name="cardId" required defaultValue={cardId}>
         {data.cards.filter(card => card.status === 'active').map(card => <option key={card.id} value={card.id}>{cardName(data, card.id)}</option>)}
       </select></Field>
       <Field label="账单周期"><input className={inputClass} type="month" name="period" required defaultValue={params.get('month') || repository.today.slice(0, 7)} /></Field>
     </>}
-    <NumberInput name="balance" label="本期应还（元）" min={payNow ? 0.01 : 0} value={projection ? projection.balanceCents / 100 : undefined} />
+    <NumberInput name="balance" label="本期应还（元）" value={projection ? projection.balanceCents / 100 : undefined} />
     <Field label="到期日"><input className={inputClass} type="date" name="dueDate" required defaultValue={projection?.dueDate ?? repository.today} /></Field>
     {!projection && <>
       <Field label="最低还款（元）"><input type="number" min="0" step="0.01" className={inputClass} name="minimum" /></Field>
@@ -173,29 +158,26 @@ function StatementForm({ cardId, projection, payNow, close }: {
       <Field label="快照日期（可选）"><input className={inputClass} type="date" name="balanceAsOf" max={repository.today} /></Field>
       <div className="sm:col-span-2"><Field label="备注"><textarea className={inputClass} name="note" /></Field></div>
     </>}
-    {payNow && <PaymentFields />}
   </CardEntry>;
 }
 
-function RepaymentForm({ row, partial, close }: { row: StatementOverview; partial: boolean; close: () => void }) {
+function PartialRepaymentForm({ row, close }: { row: StatementOverview; close: () => void }) {
   const { data } = useLedger();
   const { formatCents } = usePrivacy();
   const { statement, remainingCents } = row;
-  return <CardEntry title={partial ? '登记部分还款' : '标记已还清 ✓'} close={close} build={form => {
+  return <CardEntry title="登记部分还款" close={close} build={form => {
     const paidDate = field(form, 'paidDate');
     const bankAccountId = field(form, 'bankAccountId') || undefined;
-    return partial ? recordStatementPayment(data, statement.id, paidDate, {
+    return recordStatementPayment(data, statement.id, paidDate, {
       amountCents: cents(form, 'amount'), note: field(form, 'note'), bankAccountId,
-    }) : markStatementPaid(data, statement.id, paidDate, bankAccountId);
+    });
   }}>
     <div className="rounded-xl bg-slate-50 p-3 text-sm sm:col-span-2">
       <p className="font-bold">{cardName(data, statement.cardId)} · {statement.statementPeriod} 账单</p>
-      <p className="mt-1">{partial ? '当前待还' : '本次将登记还款'} <strong>{formatCents(remainingCents)}</strong></p>
+      <p className="mt-1">当前待还 <strong>{formatCents(remainingCents)}</strong></p>
     </div>
-    {partial && <>
-      <NumberInput name="amount" label="还款金额（元）" min={0.01} />
-      <Field label="备注"><input className={inputClass} name="note" placeholder="选填" /></Field>
-    </>}
+    <NumberInput name="amount" label="还款金额（元）" min={0.01} />
+    <Field label="备注"><input className={inputClass} name="note" placeholder="选填" /></Field>
     <PaymentFields />
   </CardEntry>;
 }
@@ -262,23 +244,21 @@ function PaymentRecords({ payments }: { payments: StatementOverview['payments'] 
 
 function FormalBill({ card, row, targeted }: { card: Card; row: StatementOverview; targeted: boolean }) {
   const { formatCents, text } = usePrivacy();
-  const [payment, setPayment] = useState<'full' | 'partial'>();
+  const [partial, setPartial] = useState(false);
   const [showFlow, setShowFlow] = useState(false);
   const { statement, payments, paidCents, remainingCents, daysLeft, paymentStatus } = row;
   return <article className={cn('space-y-3 rounded-xl border p-4', targeted ? 'border-brand/60' : 'border-slate-200')}>
     <div className="flex flex-wrap items-center gap-2">
       <h4 className="font-extrabold">{statement.statementPeriod} 账单</h4>
       <CoverageBadge status={statement.coverageStatus} />
-      <PaymentStatusBadge status={paymentStatus} />
+      {paymentStatus !== 'unpaid' && <PaymentStatusBadge status={paymentStatus} />}
       <span className="text-xs text-slate-500 sm:ml-auto">到期日 {statement.dueDate}</span>
-      {remainingCents > 0 && <Badge tone={daysLeft <= 0 ? 'red' : daysLeft <= 5 ? 'amber' : 'blue'}>
-        {daysLeft < 0 ? `已逾期 ${-daysLeft} 天` : daysLeft === 0 ? '今日到期' : `${daysLeft} 天后到期`}
-      </Badge>}
+      <RepaymentBadge {...repaymentCountdown(remainingCents ? daysLeft : null, false, paymentStatus !== 'unknown')} />
     </div>
     <dl className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs text-slate-500 sm:grid-cols-3">
       <div><dt>本期应还</dt><dd className="mt-1 text-base font-bold tabular-nums text-ink">{formatCents(statement.statementBalanceCents)}</dd></div>
       <div><dt>已还</dt><dd className="mt-1 text-base font-bold tabular-nums text-emerald-700">{formatCents(paidCents)}</dd></div>
-      <div><dt>剩余待还</dt><dd className={cn('mt-1 text-lg font-black tabular-nums', remainingCents ? 'text-rose-700' : 'text-ink')}>{formatCents(remainingCents)}</dd></div>
+      <div><dt>剩余待还</dt><dd className="mt-1 text-lg font-black tabular-nums text-ink">{formatCents(remainingCents)}</dd></div>
     </dl>
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
       <span>最低还款 {formatCents(statement.minimumPaymentCents)}</span>
@@ -287,8 +267,8 @@ function FormalBill({ card, row, targeted }: { card: Card; row: StatementOvervie
     </div>
     <div className="flex flex-wrap gap-2">
       {remainingCents > 0 && <>
-        <Button onClick={() => setPayment('full')}>标记已还清 ✓</Button>
-        <Button variant="secondary" onClick={() => setPayment('partial')}>登记部分还款</Button>
+        <QuickRepayment card={card} bill={row} />
+        <Button variant="secondary" onClick={() => setPartial(true)}>登记部分还款</Button>
       </>}
       <Button variant="ghost" aria-expanded={showFlow} onClick={() => setShowFlow(!showFlow)}>
         {showFlow ? '收起本期流水' : '核对本期流水'}<ChevronDown size={15} className={cn(showFlow && 'rotate-180')} />
@@ -296,39 +276,40 @@ function FormalBill({ card, row, targeted }: { card: Card; row: StatementOvervie
     </div>
     {showFlow && <StatementFlow card={card} period={statement.statementPeriod} />}
     {payments.length > 0 && <PaymentRecords payments={payments} />}
-    {payment && <RepaymentForm row={row} partial={payment === 'partial'} close={() => setPayment(undefined)} />}
+    {partial && <PartialRepaymentForm row={row} close={() => setPartial(false)} />}
   </article>;
 }
 
 function ProjectedBill({ card, projection }: { card: Card; projection: ProjectedStatement }) {
   const { formatCents } = usePrivacy();
-  const [action, setAction] = useState<'confirm' | 'pay'>();
+  const { repository } = useLedger();
+  const [confirming, setConfirming] = useState(false);
   const [showFlow, setShowFlow] = useState(false);
-  return <article className="space-y-3 rounded-xl border border-dashed border-blue-200 bg-blue-50/50 p-4">
+  return <article className="space-y-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h4 className="text-sm font-extrabold text-blue-800">预估待核对（按账单周期与流水推算）</h4>
+        <h4 className="flex flex-wrap items-center gap-2 text-sm font-extrabold">预估账单 · 待核对
+          <RepaymentBadge {...repaymentCountdown(daysUntil(repository.today, projection.dueDate), true)} />
+        </h4>
         <p className="mt-2 text-sm font-bold">{projection.period} 账单 · {projection.transactionCount} 笔流水</p>
         <p className="mt-1 text-xs text-slate-600">{projection.startDate} 至 {projection.endDate} · 预计到期 {projection.dueDate}</p>
         {(!card.billingDay || !card.dueDay) && <p className="mt-1 text-xs text-slate-500">
           {!card.billingDay && '未设账单日，按自然月末估算。'}{!card.dueDay && '未设还款日，暂按出账后 20 天估算。'}
         </p>}
       </div>
-      <div><p className="text-xs text-slate-600">预估待还</p><strong className="text-xl font-black tabular-nums text-blue-800">{formatCents(projection.balanceCents)}</strong></div>
+      <div><p className="text-xs text-slate-600">预估待还</p><strong className="text-xl font-black tabular-nums text-ink">{formatCents(projection.balanceCents)}</strong></div>
     </div>
     <div className="flex flex-wrap gap-2">
-      <Button onClick={() => setAction('confirm')}>确认生成本期账单</Button>
-      <Button variant="secondary" onClick={() => setAction('pay')}>确认并标记已还清 ✓</Button>
+      <QuickRepayment card={card} bill={projection} />
+      <Button variant="secondary" onClick={() => setConfirming(true)}>确认生成本期账单</Button>
       <Button variant="ghost" aria-expanded={showFlow} onClick={() => setShowFlow(!showFlow)}>
         {showFlow ? '收起推算流水' : '核对推算流水'}<ChevronDown size={15} className={cn(showFlow && 'rotate-180')} />
       </Button>
     </div>
     {showFlow && <StatementFlow card={card} period={projection.period} projected />}
-    {action && <StatementForm cardId={card.id} projection={projection} payNow={action === 'pay'} close={() => setAction(undefined)} />}
+    {confirming && <StatementForm cardId={card.id} projection={projection} close={() => setConfirming(false)} />}
   </article>;
 }
-
-const repaymentTones = { critical: 'red', soon: 'amber', watch: 'blue', safe: 'green', unset: 'slate' } as const;
 
 function RepaymentCardPanel({ row, selected, target }: { row: RepaymentCard; selected: boolean; target: string | null }) {
   const { formatCents } = usePrivacy();
@@ -356,7 +337,7 @@ function RepaymentCardPanel({ row, selected, target }: { row: RepaymentCard; sel
           <span>
             <span className="flex flex-wrap items-center gap-2 font-extrabold">{card.bankName} · {card.cardName} · {card.last4}
               {card.status === 'archived' && <Badge>已归档</Badge>}
-              <Badge tone={repaymentTones[row.urgency]}>{row.statusLabel}</Badge>
+              <RepaymentBadge urgency={row.urgency} statusLabel={row.statusLabel} />
             </span>
             <span className="mt-1 block text-xs text-slate-500">
               账单日 {card.billingDay ? `${card.billingDay} 日` : '未设置'} · 还款日 {card.dueDay ? `${card.dueDay} 日` : '未设置'}
@@ -364,9 +345,8 @@ function RepaymentCardPanel({ row, selected, target }: { row: RepaymentCard; sel
             </span>
           </span>
           <span className="text-sm font-bold tabular-nums">
-            {knownRemainingCents > 0 && <span className="block">待还 {formatCents(knownRemainingCents)}</span>}
-            {projectedStatement && <span className="block text-blue-700">预估 {formatCents(projectedStatement.balanceCents)}</span>}
-            {!knownRemainingCents && !projectedStatement && `待还 ${formatCents(0)}`}
+            <span className="block">待还 {formatCents(row.totalDueCents)}</span>
+            {projectedStatement && <span className="block text-xs text-slate-600">{knownRemainingCents ? '含预估' : '预估'} {formatCents(projectedStatement.balanceCents)}</span>}
           </span>
         </span>
         <ChevronDown size={18} className={cn('shrink-0 text-slate-500 transition-transform', expanded && 'rotate-180')} />
@@ -397,13 +377,13 @@ export function StatementsPage() {
   const cardId = params.get('card') ?? data.statements.find(row => row.id === target)?.cardId;
   const active = data.cards.filter(card => card.status === 'active');
   return <div className="space-y-5">
-    <SectionHeading eyebrow="statements & repayment" title="账单与还款" description="按到期顺序处理正式账单。预估账单核对建档后才计入待还。"
+    <SectionHeading eyebrow="statements & repayment" title="账单与还款" description="按到期紧迫度排列，待还合计包含预估账单。请按银行账单核对后登记。"
       action={<Button onClick={() => setShowForm(true)} disabled={!active.length}><Plus size={16} />手工新增账单摘要</Button>} />
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <CardSurface>
         <p className="text-sm font-bold text-slate-600">本期未还款总数</p>
-        <p className={cn('mt-2 text-2xl font-black tabular-nums', overview.knownRemainingCents ? 'text-rose-700' : 'text-emerald-700')}>{formatCents(overview.knownRemainingCents)}</p>
-        <p className="mt-2 text-xs text-slate-500">全部正式账单 · 另有未出账 {formatCents(overview.unbilledSpendCents)}</p>
+        <p className={cn('mt-2 text-2xl font-black tabular-nums', overview.totalDueCents ? 'text-ink' : 'text-emerald-700')}>{formatCents(overview.totalDueCents)}</p>
+        <p className="mt-2 text-xs text-slate-500">正式 {formatCents(overview.knownRemainingCents)} · 预估待核对 {formatCents(overview.projectedRemainingCents)} · 未出账 {formatCents(overview.unbilledSpendCents)}</p>
       </CardSurface>
       <CardSurface>
         <p className="text-sm font-bold text-slate-600">已还总额</p>
@@ -418,7 +398,7 @@ export function StatementsPage() {
       <CardSurface>
         <p className="text-sm font-bold text-slate-600">紧急到期卡数</p>
         <p className="mt-2 text-2xl font-black text-amber-700">{overview.urgentCount} 张</p>
-        <p className="mt-2 text-xs text-slate-500">已逾期或 5 天内到期的正式账单</p>
+        <p className="mt-2 text-xs text-slate-500">已逾期或 7 天内到期，含预估账单</p>
       </CardSurface>
     </div>
     {overview.cards.length ? overview.cards.map(row => <RepaymentCardPanel key={row.card.id} row={row}
@@ -554,9 +534,11 @@ export function ImportPage() {
   const [params] = useSearchParams();
   const backup = params.get('tab') === 'backup';
   const { data, mode, updateData, repository, notify, onRestored } = useLedger();
+  const { formatCents } = usePrivacy();
   type BackupPreview = BackupDiff & { raw: string };
   const [paste, setPaste] = useState('');
   const [sourceRows, setSourceRows] = useState<ParsedImportRow[]>([]);
+  const [summaries, setSummaries] = useState<Array<NonNullable<ReturnType<typeof parseStatementSummary>> & { last4?: string }>>([]);
   const [rawContent, setRawContent] = useState('');
   const [sourceName, setSourceName] = useState('粘贴导入');
   const [cardId, setCardId] = useState(spendingAccounts(data).find(card => card.status === 'active')?.id ?? '');
@@ -589,11 +571,28 @@ export function ImportPage() {
       {row.subjectId && <Badge tone="blue">{physicalSubjects(data).find(item => item.id === row.subjectId)?.name} {row.carCategory && CAR_CATEGORIES[row.carCategory]}</Badge>}
       {row.categoryConfidence === 'uncertain' && <Badge tone="amber">待归类</Badge>}</>,
   })), [sourceRows, data.subjects]);
-  const readRows = (rows: RawImportedRow[], name: string, content: string) => {
+  function previewBills(bills: ParsedMailBill[]) {
+    const drafts = bills.flatMap(bill => {
+      const summary = parseStatementSummary(bill);
+      return summary ? [{ ...summary, last4: billLast4(bill) }] : [];
+    });
+    setSummaries(drafts);
+    if (bills.length) {
+      const last4 = billLast4(bills[0]);
+      const bank = bills[0].bankName?.replace(/银行$/, '');
+      const active = data.cards.filter(card => card.status === 'active');
+      const match = active.find(card => last4 && card.last4 === last4)
+        ?? active.find(card => bank && (card.bankName.includes(bank) || card.cardName.includes(bank)));
+      if (match) setCardId(match.id);
+    }
+    return drafts.length;
+  }
+  const readRows = (rows: RawImportedRow[], name: string, content: string, bills: ParsedMailBill[] = []) => {
     try {
       const parsed = parseImportedRows(rows, data.settings, name, categoryRules(data));
+      const count = previewBills(bills);
       setSourceRows(parsed); setRawContent(content); setSourceName(name); setDuplicatePolicy({});
-      notify(`已解析 ${parsed.length} 行，请检查映射与疑似重复`);
+      notify(`已解析 ${parsed.length} 行${count ? `、${count} 份账单摘要` : ''}，请检查映射与疑似重复`);
     } catch (error) { notify(error instanceof Error ? error.message : '解析失败', 'error'); }
   };
   const parsePaste = () => { try { const rows = paste.trim().startsWith('|') ? parseMarkdownTable(paste) : paste.trim().split(/\r?\n/).map((line) => line.split(/\t|,/)).map((cells) => Object.fromEntries(['日期', '账期', '商户', '金额', '类型', '分类', '来源'].map((key, index) => [key, cells[index] ?? '']))); readRows(rows, '表格粘贴', paste); } catch (error) { notify(error instanceof Error ? error.message : '粘贴解析失败', 'error'); } };
@@ -641,34 +640,29 @@ export function ImportPage() {
     setBatchParsing(true);
     const reports: Array<{ name: string; count: number; error?: string }> = [];
     const mergedParsed: ParsedImportRow[] = [];
+    const bills: ParsedMailBill[] = [];
     const rules = categoryRules(data);
     try {
       for (const file of supported) {
         try {
           let rawRows: RawImportedRow[] = [];
-          if (/\.eml$/i.test(file.name)) {
-            const res = await fetch('/api/mail/parse-eml', {
-              method: 'POST',
-              headers: { 'X-File-Name': encodeURIComponent(file.name) },
-              body: await file.arrayBuffer(),
-            });
-            const json = (await res.json()) as { ok?: boolean; bill?: { rows: RawImportedRow[]; note?: string }; error?: string };
-            if (!res.ok || !json.ok) throw new Error(json.error || 'EML 解析失败');
-            rawRows = json.bill?.rows ?? [];
-            if (!rawRows.length) throw new Error(json.bill?.note || '未提取到消费明细表');
-          } else if (/\.pdf$/i.test(file.name)) {
-            const res = await fetch('/api/mail/parse-pdf', {
+          let hasSummary = false;
+          if (/\.(eml|pdf)$/i.test(file.name)) {
+            const pdf = /\.pdf$/i.test(file.name);
+            const res = await fetch(pdf ? '/api/mail/parse-pdf' : '/api/mail/parse-eml', {
               method: 'POST',
               headers: {
                 'X-File-Name': encodeURIComponent(file.name),
-                ...(pdfPassword ? { 'X-Pdf-Password': encodeURIComponent(pdfPassword) } : {}),
+                ...(pdf && pdfPassword ? { 'X-Pdf-Password': encodeURIComponent(pdfPassword) } : {}),
               },
               body: await file.arrayBuffer(),
             });
-            const json = (await res.json()) as { ok?: boolean; bill?: { rows: RawImportedRow[]; note?: string }; error?: string };
-            if (!res.ok || !json.ok) throw new Error(json.error || 'PDF 解析失败');
-            rawRows = json.bill?.rows ?? [];
-            if (!rawRows.length) throw new Error(json.bill?.note || '未能从 PDF 提取到明细');
+            const json = (await res.json()) as { ok?: boolean; bill?: ParsedMailBill; error?: string };
+            if (!res.ok || !json.ok || !json.bill) throw new Error(json.error || '账单解析失败');
+            rawRows = json.bill.rows ?? [];
+            hasSummary = !!parseStatementSummary(json.bill);
+            if (!rawRows.length && !hasSummary) throw new Error(json.bill.note || '未提取到账单金额或明细');
+            if (hasSummary) bills.push({ ...json.bill, rows: rawRows });
           } else {
             rawRows = await parseSpreadsheetToRows(file);
           }
@@ -685,21 +679,22 @@ export function ImportPage() {
               /* skip non-transaction footer/summary line */
             }
           }
-          if (fileOk === 0) reports.push({ name: file.name, count: 0, error: '未识别到有效明细行' });
+          if (fileOk === 0 && !hasSummary) reports.push({ name: file.name, count: 0, error: '未识别到有效明细行' });
           else reports.push({ name: file.name, count: fileOk });
         } catch (err) {
           reports.push({ name: file.name, count: 0, error: err instanceof Error ? err.message : '解析失败' });
         }
       }
       setFileReports(reports);
+      const summaryCount = previewBills(bills);
       setSourceRows(mergedParsed);
       setRawContent(supported.map(f => `${f.name}:${f.size}:${f.lastModified}`).join('|'));
       setSourceName(supported.length === 1 ? supported[0].name : `批量文件（${supported.length} 个）`);
       setDuplicatePolicy({});
       setFileInputKey(v => v + 1);
-      const okFiles = reports.filter(r => r.count > 0).length;
-      if (mergedParsed.length > 0) {
-        notify(`批量解析完成：${okFiles}/${supported.length} 个文件成功，共提取 ${mergedParsed.length} 笔明细，请在下方确认并导入`);
+      const okFiles = reports.filter(r => !r.error).length;
+      if (mergedParsed.length > 0 || summaryCount) {
+        notify(`批量解析完成：${okFiles}/${supported.length} 个文件成功，提取 ${mergedParsed.length} 笔明细、${summaryCount} 份摘要，请确认导入`);
       } else {
         notify(`未能从 ${supported.length} 个文件中提取有效明细，请查看下方逐文件提示`, 'error');
       }
@@ -737,14 +732,23 @@ export function ImportPage() {
   };
   const importRows = async () => {
     const kept = sourceRows.filter((_, index) => duplicatePolicy[index] ?? !duplicateIndexes.has(index));
-    if (!kept.length || !cardId) { notify('请选择卡片并勾选需要保留的流水', 'error'); return; }
+    if ((!kept.length && !summaries.length) || !cardId) { notify('请选择卡片及要导入的账单或流水', 'error'); return; }
+    if (summaries.length) {
+      const card = data.cards.find(item => item.id === cardId && item.status === 'active');
+      if (!card || summaries.some(item => item.last4 && item.last4 !== card.last4)) {
+        notify('请选择与账单尾号对应的信用卡，多卡账单请分卡预览或使用邮箱一键导入', 'error');
+        return;
+      }
+    }
     const batchId = uid('batch');
     const transactions = rowsToTransactions(kept, cardId, batchId, data.settings);
     const batch = { id: batchId, createdAt: new Date().toISOString(), sourceName, fingerprint: fileFingerprint(rawContent), transactionIds: transactions.map(item => item.id), status: 'active' as const };
     try {
-      await updateData({ ...appendTransactions(data, transactions), importBatches: [...data.importBatches, batch] });
-      setSourceRows([]); setPaste(''); setFileInputKey(value => value + 1);
-      notify(`已导入 ${transactions.length} 笔，批次 ${batchId.slice(-8)}`);
+      let next = transactions.length ? { ...appendTransactions(data, transactions), importBatches: [...data.importBatches, batch] } : data;
+      for (const summary of summaries) next = confirmProjectedStatement(next, { ...summary, cardId });
+      await updateData(next);
+      setSourceRows([]); setSummaries([]); setPaste(''); setFileInputKey(value => value + 1);
+      notify(`已导入 ${transactions.length} 笔${summaries.length ? `，同步 ${summaries.length} 份正式账单` : `，批次 ${batchId.slice(-8)}`}`);
     } catch (reason) { notify(reason instanceof Error ? reason.message : '导入保存失败，请重试', 'error'); }
   };
   const exportBackup = async () => { const json = await repository.exportJson(data); const url = URL.createObjectURL(new Blob([json], { type: 'application/json' })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `credit-card-workbench-${new Date().toISOString().slice(0, 10)}.json`; anchor.click(); URL.revokeObjectURL(url); notify('JSON 备份已生成'); };
@@ -762,7 +766,7 @@ export function ImportPage() {
       const result = await repository.importJson(backupDiff.raw, data);
       if (onRestored) onRestored(result.data);
       else await updateData(result.data);
-      setBackupDiff(undefined); setSourceRows([]);
+      setBackupDiff(undefined); setSourceRows([]); setSummaries([]);
       setCardId(spendingAccounts(result.data).find(card => card.status === 'active')?.id ?? '');
       notify('备份已恢复，恢复前快照已在内存中保留至本次页面会话');
     } catch (error) { notify(error instanceof Error ? error.message : '恢复失败', 'error'); }
@@ -773,14 +777,7 @@ export function ImportPage() {
     <SectionHeading title={backup ? '备份与学习规则' : '多平台采集与导入'} description={backup ? '管理本机备份、消费归类和核实规则。' : '支持表格文件、粘贴和 Markdown；每次导入都可追溯到批次。'}
       action={<Button variant="soft" onClick={() => setShowSettings(true)}><SlidersHorizontal size={16} />导入规则设置</Button>} />
     {!backup && <CollectionGuide />}
-    {!backup && (
-      <MailBillImporter
-        onLoadRows={(rows, name, seed, suggestedCardId) => {
-          if (suggestedCardId) setCardId(suggestedCardId);
-          readRows(rows, name, seed);
-        }}
-      />
-    )}
+    {!backup && <MailBillImporter onLoadRows={readRows} />}
     {!backup ?
       <CardSurface><SectionHeading eyebrow="step 1" title="导入流水（支持批量多选 · 拖拽文件 · 整个文件夹）" description="自动兼容微信/支付宝/各银行 GBK 编码与前置说明行；先解析预览并高亮重复，再由你确认入账。" />
         <div className="grid gap-3 lg:grid-cols-[1.6fr_1fr]">
@@ -841,9 +838,9 @@ export function ImportPage() {
         {fileReports.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
             {fileReports.map((rep, idx) => (
-              <span key={`${rep.name}-${idx}`} className={cn('inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold', rep.count > 0 ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200')}>
+              <span key={`${rep.name}-${idx}`} className={cn('inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold', !rep.error ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200')}>
                 <span>{rep.name}</span>
-                <strong>{rep.count > 0 ? `+${rep.count} 笔` : rep.error}</strong>
+                <strong>{rep.error ?? (rep.count > 0 ? `+${rep.count} 笔` : '仅账单摘要')}</strong>
               </span>
             ))}
           </div>
@@ -882,8 +879,12 @@ export function ImportPage() {
       </CardSurface>
       <CardSurface><SectionHeading title="分类学习" description={`已有 ${categoryRules(data).length} 条规则，可指认消费并回溯匹配历史流水。`} /><LedgerTools rulesOnly /></CardSurface>
     </div>}
-    {!backup && parsedRows.length > 0 && <CardSurface><SectionHeading eyebrow="step 2" title="预览、映射与去重确认" description={`已解析 ${parsedRows.length} 行 · 文件指纹 ${fileFingerprint(rawContent)} · 仅高亮疑似重复，不会自动删除。`} action={<Button onClick={importRows}><Save size={16} />导入已勾选数据</Button>} />
-      <TableWrap><table className="w-full min-w-[850px] text-left text-sm"><thead className="border-b border-slate-100 text-xs text-slate-400"><tr>
+    {!backup && (parsedRows.length > 0 || summaries.length > 0) && <CardSurface><SectionHeading eyebrow="step 2" title="预览、映射与去重确认" description={`已解析 ${parsedRows.length} 行 · 文件指纹 ${fileFingerprint(rawContent)} · 仅高亮疑似重复，不会自动删除。`} action={<Button onClick={importRows}><Save size={16} />导入已勾选数据</Button>} />
+      {summaries.length > 0 && <div className="mb-3 space-y-1 rounded-xl bg-slate-50 p-3 text-sm">
+        <p className="font-bold">以下摘要将同步为正式账单，已导入的流水无需重复勾选。</p>
+        {summaries.map((summary, index) => <p key={index}>{summary.period}{summary.last4 && ` · 尾号 ${summary.last4}`} · 应还 {formatCents(summary.balanceCents)} · {summary.dueDate ? `到期 ${summary.dueDate}` : '按卡片账期推算到期日'}</p>)}
+      </div>}
+      {parsedRows.length > 0 && <TableWrap><table className="w-full min-w-[850px] text-left text-sm"><thead className="border-b border-slate-100 text-xs text-slate-400"><tr>
         {['保留', '日期 / 账期', '商户', '金额', '类型', '分类', '导入后状态'].map(label => <th key={label} className="pb-3">{label}</th>)}</tr></thead>
         <tbody className="divide-y divide-slate-100">{parsedRows.map((row, index) => {
           const duplicate = duplicateIndexes.has(index);
@@ -894,7 +895,7 @@ export function ImportPage() {
             <td className="py-3 font-bold">{row.merchant}{duplicate && <Badge tone="amber">疑似重复</Badge>}</td><td className="py-3"><Money cents={row.amountCents} /></td>
             <td className="py-3">{formatTransactionType(row.type)}</td><td className="py-3">{row.category}</td><td className="py-3"><StatusBadge status={importedReviewStatus(row, data.settings)} /></td>
           </tr>;
-        })}</tbody></table></TableWrap></CardSurface>}
+        })}</tbody></table></TableWrap>}</CardSurface>}
     {!backup && data.importBatches.length > 0 && <CardSurface><SectionHeading eyebrow="import history" title="导入批次" description="整批撤销前会检查人工确认、退款关联和还款挂载依赖。" />
       <div className="space-y-2">{data.importBatches.map(batch => {
         const deps = getBatchRevocationDependencies(data, batch.id);

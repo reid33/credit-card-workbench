@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { BookOpen, Check, ChevronRight, Plus, Tags, Trash2 } from 'lucide-react';
+import { BookOpen, Check, ChevronRight, Plus, Sparkles, Tags, Trash2 } from 'lucide-react';
 import {
-  appendTransactions, BENEFICIARY_LABELS, canBackfill, CATEGORIES, categoryRules, classifyExpense, confirmCategory, deleteCategoryRule,
+  appendTransactions, autoClassifyAllExpenses, BENEFICIARY_LABELS, canBackfill, CATEGORIES, categoryRules, classifyExpense, confirmCategory, deleteCategoryRule,
   CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingAccounts, spendingProfile,
   matchCategoryRule, needsCategory, parseMoneyToCents, reviewStatusForImport, saveCategoryRule,
   type Category, type CategoryRule, type LedgerData, type SpendingProfile, type Transaction,
@@ -232,8 +232,17 @@ export function ManualExpense({ onClose, initial }: { onClose: () => void; initi
 }
 
 export function LedgerTools({ rulesOnly = false }: { rulesOnly?: boolean }) {
+  const { data, notify } = useLedger();
+  const { busy, save } = useSave();
   const [panel, setPanel] = useState<'rules' | 'manual'>();
+  function classifyHistory() {
+    const { next, classifiedCount, carTaggedCount } = autoClassifyAllExpenses(data);
+    const message = `已自动归类 ${classifiedCount} 笔，标记 ${carTaggedCount} 笔养车支出`;
+    if (next === data) notify(message);
+    else void save(() => next, message);
+  }
   return <div className="flex flex-wrap items-center gap-2">
+    <Button disabled={busy} onClick={classifyHistory}><Sparkles size={16} />{busy ? '正在保存分类…' : '一键智能归类全部历史流水'}</Button>
     <CategoryInbox />
     <Button variant="soft" onClick={() => setPanel('rules')}><BookOpen size={16} />分类学习规则库</Button>
     {!rulesOnly && <Button onClick={() => setPanel('manual')}><Plus size={16} />新增消费</Button>}

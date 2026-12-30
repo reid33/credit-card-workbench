@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, FileUp, Mail, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
-import { appendTransactions, categoryRules, merchantSignature, spendingAccounts, type Card } from '../domain';
+import { appendTransactions, categoryRules, confirmProjectedStatement, merchantSignature, parseStatementSummary, type Card } from '../domain';
 import { fileFingerprint, parseImportedRows, rowsToTransactions, type RawImportedRow } from '../domain/importers';
 import { probeLocalDisk, type LocalDiskHealth } from '../storage';
 import { Badge, Button, CardSurface, Field, inputClass, SectionHeading } from './components';
@@ -49,16 +49,24 @@ export interface ParsedMailBill {
   billingMonth: string;
   cardLast4: string;
   statementTotal?: number | null;
+  dueDate?: string;
   creditLimit?: number | null;
   pdfAttachments: string[];
   rows: Array<RawImportedRow & { cardLast4?: string }>;
   note?: string;
 }
 
+const canImport = (bill: ParsedMailBill) => bill.rows.length > 0 || !!parseStatementSummary(bill);
+
+export function billLast4(bill: ParsedMailBill) {
+  const valid = (value?: string) => value && /^\d{4}$/.test(value) && value !== '0000';
+  return valid(bill.cardLast4) ? bill.cardLast4 : bill.rows.find(row => valid(row.cardLast4))?.cardLast4;
+}
+
 export function MailBillImporter({
   onLoadRows,
 }: {
-  onLoadRows: (rows: RawImportedRow[], sourceName: string, fingerprintSeed: string, suggestedCardId?: string) => void;
+  onLoadRows: (rows: RawImportedRow[], sourceName: string, fingerprintSeed: string, bills: ParsedMailBill[]) => void;
 }) {
   const { data, updateData, notify } = useLedger();
   const [health, setHealth] = useState<LocalDiskHealth | null>(null);
@@ -172,7 +180,7 @@ export function MailBillImporter({
       const list = json.bills ?? [];
       setBills(list);
       const nextChecked: Record<string, boolean> = {};
-      list.forEach(b => { if (b.rows.length > 0) nextChecked[b.id] = true; });
+      list.forEach(b => { if (canImport(b)) nextChecked[b.id] = true; });
       setCheckedBills(nextChecked);
       const totalRows = list.reduce((acc, b) => acc + b.rows.length, 0);
       if (json.errors?.length) {
@@ -208,7 +216,7 @@ export function MailBillImporter({
       setBills(prev => [...parsedList, ...prev]);
       setCheckedBills(prev => {
         const next = { ...prev };
-        parsedList.forEach(b => { if (b.rows.length > 0) next[b.id] = true; });
+        parsedList.forEach(b => { if (canImport(b)) next[b.id] = true; });
         return next;
       });
       const totalRows = parsedList.reduce((sum, b) => sum + b.rows.length, 0);
@@ -220,51 +228,36 @@ export function MailBillImporter({
     }
   }
 
-  function suggestCardId(bill: ParsedMailBill): string | undefined {
-    const cards = spendingAccounts(data).filter(c => c.status === 'active');
-    if (bill.cardLast4) {
-      const exact = cards.find(c => c.last4 === bill.cardLast4);
-      if (exact) return exact.id;
-    }
-    const shortBank = bill.bankName.replace(/银行$/, '');
-    const byBank = cards.find(c => c.bankName.includes(shortBank) || c.cardName.includes(shortBank));
-    return byBank?.id;
-  }
-
   function loadSingleBill(bill: ParsedMailBill) {
-    if (!bill.rows.length) {
-      notify(bill.note || '该账单未提取到逐笔消费明细', 'error');
-      return;
-    }
     onLoadRows(
       bill.rows,
       `${bill.bankName} ${bill.billingMonth} 邮箱账单`,
       `mail:${bill.id}:${bill.rows.length}`,
-      suggestCardId(bill),
+      [bill],
     );
   }
 
   function loadCheckedBills() {
-    const selected = bills.filter(b => checkedBills[b.id] && b.rows.length > 0);
+    const selected = bills.filter(b => checkedBills[b.id] && canImport(b));
     if (!selected.length) {
-      notify('请先勾选包含流水明细的账单', 'error');
+      notify('请先勾选含明细或本期应还金额的账单', 'error');
       return;
     }
     const merged = selected.flatMap(b => b.rows);
     const seed = selected.map(b => b.id).join(',');
-    const firstCard = selected.length === 1 ? suggestCardId(selected[0]) : undefined;
-    onLoadRows(merged, `邮箱批量账单（${selected.length} 封）`, `mail-batch:${seed}`, firstCard);
+    onLoadRows(merged, `邮箱批量账单（${selected.length} 封）`, `mail-batch:${seed}`, selected);
   }
 
   async function autoCreateCardsAndImport() {
-    const selected = bills.filter(b => checkedBills[b.id] && b.rows.length > 0);
+    const selected = bills.filter(b => checkedBills[b.id] && canImport(b));
     if (!selected.length) {
-      notify('请先勾选包含流水明细的账单', 'error');
+      notify('请先勾选含明细或本期应还金额的账单', 'error');
       return;
     }
     setAutoImporting(true);
     try {
-      const nextCards: Card[] = [...data.cards];
+      const nextCards = data.cards.map(card => ({ ...card }));
+      let nextData = { ...data, cards: nextCards };
       let createdCards = 0;
 
       const ensureCard = (bankName: string, rawLast4?: string, billLimit?: number | null): string => {
@@ -311,13 +304,21 @@ export function MailBillImporter({
       const seen = new Set(data.transactions.map(merchantSignature));
       const batchId = `batch-${crypto.randomUUID().slice(0, 8)}`;
       const allNewTransactions = [];
+      const syncedStatements = new Set<string>();
       let skippedDuplicates = 0;
 
       for (const bill of selected) {
+        const last4 = billLast4(bill);
+        const summary = parseStatementSummary(bill);
+        if (summary) {
+          const cardId = ensureCard(bill.bankName, last4, bill.creditLimit);
+          nextData = confirmProjectedStatement(nextData, { ...summary, cardId });
+          syncedStatements.add(`${cardId}:${summary.period}`);
+        }
         const parsed = parseImportedRows(bill.rows, data.settings, `${bill.bankName} ${bill.billingMonth}`, rules);
         for (let i = 0; i < parsed.length; i++) {
           const row = parsed[i];
-          const rowLast4 = bill.rows[i]?.cardLast4 || bill.cardLast4;
+          const rowLast4 = bill.rows[i]?.cardLast4 || last4;
           const cardId = ensureCard(bill.bankName, rowLast4, bill.creditLimit);
           const sig = merchantSignature({ ...row, cardId });
           if (seen.has(sig)) {
@@ -334,28 +335,25 @@ export function MailBillImporter({
         }
       }
 
-      if (!allNewTransactions.length && createdCards === 0) {
+      if (!allNewTransactions.length && createdCards === 0 && !syncedStatements.size) {
         notify(`所选 ${selected.length} 封账单中的所有流水均已导入过（跳过 ${skippedDuplicates} 笔重复）`);
         return;
       }
 
-      const batch = {
-        id: batchId,
-        createdAt: new Date().toISOString(),
-        sourceName: `邮箱一键导入（${selected.length} 封账单）`,
-        fingerprint: fileFingerprint(selected.map(b => b.id).join(',')),
-        transactionIds: allNewTransactions.map(t => t.id),
-        status: 'active' as const,
-      };
-
-      const withCards = { ...data, cards: nextCards };
-      const nextData = {
-        ...appendTransactions(withCards, allNewTransactions),
-        importBatches: [...data.importBatches, batch],
-      };
+      if (allNewTransactions.length) {
+        const batch = {
+          id: batchId,
+          createdAt: new Date().toISOString(),
+          sourceName: `邮箱一键导入（${selected.length} 封账单）`,
+          fingerprint: fileFingerprint(selected.map(b => b.id).join(',')),
+          transactionIds: allNewTransactions.map(t => t.id),
+          status: 'active' as const,
+        };
+        nextData = { ...appendTransactions(nextData, allNewTransactions), importBatches: [...data.importBatches, batch] };
+      }
       await updateData(nextData);
       notify(
-        `导入完成！自动新建 ${createdCards} 张银行卡，新增 ${allNewTransactions.length} 笔真实流水`
+        `导入完成！新建 ${createdCards} 张卡，同步 ${syncedStatements.size} 份正式账单，新增 ${allNewTransactions.length} 笔流水`
         + (skippedDuplicates > 0 ? `（自动跳过 ${skippedDuplicates} 笔重复）` : ''),
       );
     } catch (err) {
@@ -478,7 +476,7 @@ export function MailBillImporter({
         <div className="mt-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold text-slate-600">
-              已识别 {bills.length} 封银行账单邮件（已自动勾选全部含明细的账单，可直接一键自动建卡并导入）：
+              已识别 {bills.length} 封银行账单邮件（已勾选含明细或本期应还金额的账单，无明细也可建档）：
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="soft" onClick={loadCheckedBills}>
@@ -496,7 +494,7 @@ export function MailBillImporter({
                   <input
                     type="checkbox"
                     className="mt-1"
-                    disabled={bill.rows.length === 0}
+                    disabled={!canImport(bill)}
                     checked={Boolean(checkedBills[bill.id])}
                     onChange={e => setCheckedBills(prev => ({ ...prev, [bill.id]: e.target.checked }))}
                   />
@@ -510,12 +508,13 @@ export function MailBillImporter({
                     <p className="mt-1 text-slate-500">
                       {bill.source} · {bill.emailDate}
                       {bill.statementTotal != null && ` · 账单应还约 ¥${bill.statementTotal.toFixed(2)}`}
+                      {bill.dueDate && ` · 还款日 ${bill.dueDate}`}
                       {' · '}
                       {bill.rows.length > 0 ? <strong className="text-emerald-700">已提取 {bill.rows.length} 笔明细</strong> : <span className="text-amber-700">{bill.note || '无明细表'}</span>}
                     </p>
                   </div>
                 </label>
-                <Button variant="ghost" disabled={bill.rows.length === 0} onClick={() => loadSingleBill(bill)}>
+                <Button variant="ghost" disabled={!canImport(bill)} onClick={() => loadSingleBill(bill)}>
                   单独载入预览
                 </Button>
               </div>

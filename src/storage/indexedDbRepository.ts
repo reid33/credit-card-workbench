@@ -16,6 +16,7 @@ const DB_NAMES: Record<StorageMode, string> = { demo: 'cc_demo_db', personal: 'c
 const STORE = 'ledger';
 const KEY = 'current';
 const SNAPSHOT_KEY = 'recoverySnapshot';
+const shanghaiDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -199,7 +200,7 @@ export class IndexedDbRepository implements LedgerRepository {
   }
 
   get today() {
-    return this.mode === 'demo' ? DEMO_TODAY : new Date().toISOString().slice(0, 10);
+    return this.mode === 'demo' ? DEMO_TODAY : shanghaiDate.format(new Date());
   }
 
   private forStorage(data: LedgerData) {
@@ -221,6 +222,10 @@ export class IndexedDbRepository implements LedgerRepository {
 
   async load(): Promise<LedgerData> {
     if (this.memory) return clone(this.memory);
+    return this.reload();
+  }
+
+  async reload(): Promise<LedgerData> {
     const disk = await probeLocalDisk();
     if (disk) {
       const stored = await readLocalLedger(this.mode);
@@ -233,7 +238,8 @@ export class IndexedDbRepository implements LedgerRepository {
     }
     const db = await this.open();
     if (!db) {
-      this.memory = this.mode === 'demo' ? clone(DEMO_DATA) : emptyLedger();
+      // With no persistent backend this session's copy is the only ledger.
+      this.memory ??= this.mode === 'demo' ? clone(DEMO_DATA) : emptyLedger();
       return clone(this.memory);
     }
     const stored = await new Promise<LedgerData | undefined>((resolve, reject) => {

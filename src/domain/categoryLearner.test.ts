@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeSpending } from './analytics';
+import { autoClassifyAllExpenses } from './index';
 import { appendTransactions, categoryRules, classifyExpense, confirmCategory, deleteCategoryRule, needsCategory, recurringMerchants, saveCategoryRule, spendingProfile } from './categoryLearner';
 import { parseImportedRows, parseMarkdownTable, rowsToTransactions } from './importers';
 import { EMPTY_LEDGER, type CategoryRule, type Transaction } from './types';
@@ -42,14 +43,89 @@ describe('category confidence and learning', () => {
     expect(updated.transactions[1]).toMatchObject({ beneficiary: 'spouse', spendingNature: 'recurring' });
   });
 
-  it('flags aggregators even with a suggested category, and distinguishes unknown and familiar merchants', () => {
-    for (const prefix of ['特约商户', '快捷支付', '平台商户', '未知商户', '扫码收款']) {
+  it('flags genuinely ambiguous descriptions after stripping channels, even with a suggested category', () => {
+    for (const prefix of ['特约商户', '平台商户', '未知商户', '扫码收款', '聚合支付', '个人收款', '未命名商户']) {
       expect(classifyExpense(prefix + '·咖啡', [])).toMatchObject({ category: '餐饮', categoryConfidence: 'uncertain' });
+      expect(classifyExpense(`网上消费 支付宝，${prefix}`, [], '购物').categoryConfidence).toBe('uncertain');
     }
-    expect(classifyExpense('星澜汇', [])).toEqual({ category: '其他', categoryConfidence: 'uncertain' });
+    for (const channel of ['', '支付宝', '网上消费 财付通，', '（消费）微信支付-', '云闪付']) {
+      expect(classifyExpense(channel, [], '购物').categoryConfidence).toBe('uncertain');
+    }
+    expect(classifyExpense('星澜汇', [])).toEqual({ category: '其他', categoryConfidence: 'inferred' });
     expect(classifyExpense('星澜地铁', [])).toMatchObject({ category: '出行交通', categoryConfidence: 'inferred' });
     expect(classifyExpense('星澜汇', [], '家庭人情').category).toBe('家庭人情');
     expect(needsCategory({ ...expense, type: 'refund' })).toBe(false);
+  });
+
+  it('strips stacked consumption and payment prefixes before exact matching and ambiguity checks', () => {
+    for (const name of ['拼多多平台商户', '沃尔玛']) {
+      const merchant = `支付宝-消费-${name}`;
+      expect(classifyExpense(merchant, [])).toMatchObject({ category: '购物', categoryConfidence: 'inferred' });
+      expect(classifyExpense(merchant, [{ ...rule, matchType: 'exact', pattern: name }])).toMatchObject({ categoryConfidence: 'learned', ruleId: rule.id });
+    }
+    expect(classifyExpense('消费 京东支付-个人收款', [])).toEqual({ category: '其他', categoryConfidence: 'uncertain' });
+    expect(classifyExpense('消费 京东支付-星澜', [{ ...rule, matchType: 'exact' }]).ruleId).toBe(rule.id);
+  });
+
+  it('recognizes mobile and software subscriptions, group shopping and car insurance', () => {
+    for (const merchant of ['中移动', 'OpenRouter', 'ANTHROPIC', 'Cursor']) {
+      expect(classifyExpense(`消费 京东支付-${merchant}`, [])).toEqual({ category: '订阅数码', categoryConfidence: 'inferred', spendingNature: 'recurring' });
+    }
+    for (const merchant of ['格物致品', '快团团']) {
+      expect(classifyExpense(merchant, [])).toEqual({ category: '购物', categoryConfidence: 'inferred', spendingNature: 'occasional' });
+    }
+    expect(classifyExpense('支付宝-消费-财产保险股份有限公司', [])).toEqual({ category: '出行交通', categoryConfidence: 'inferred',
+      spendingNature: 'recurring', subjectId: 'car', carCategory: 'insurance' });
+  });
+
+  it.each([
+    ['网上消费 支付宝，淘宝天猫', '购物', 'occasional'], ['多多支付-拼多多', '购物', 'occasional'],
+    ['(消费)财付通，山姆会员商店', '购物', 'essential'], ['微信支付·永辉超市', '购物', 'essential'],
+    ['网上消费 支付宝，上海拉扎斯信息科技有限公司', '餐饮', 'essential'], ['财付通，三快科技', '餐饮', 'essential'],
+    ['（消费）云闪付-壹佰米', '餐饮', 'essential'], ['快捷支付·咖啡', '餐饮', 'essential'],
+    ['财付通，嘀嘀出行', '出行交通', 'essential'], ['支付宝-铁路12306', '出行交通', 'essential'],
+    ['微信支付*携程', '住宿旅行', 'occasional'], ['支付宝，飞猪', '住宿旅行', 'occasional'],
+    ['财付通，腾讯视频', '订阅数码', 'recurring'], ['云闪付：OpenAI', '订阅数码', 'recurring'],
+    ['网上消费 Apple iCloud', '订阅数码', 'recurring'], ['支付宝-中国移动话费', '订阅数码', 'recurring'],
+    ['财付通，体检中心', '医疗教育', 'essential'], ['支付宝，学校', '医疗教育', 'essential'],
+    ['财付通，物业水电燃气', '家庭人情', 'recurring'], ['微信支付-鲜花礼品', '家庭人情', 'occasional'],
+  ] as const)('recognizes %s without mistaking its channel for a merchant', (merchant, category, spendingNature) => {
+    expect(classifyExpense(merchant, [])).toEqual({ category, spendingNature, categoryConfidence: 'inferred' });
+    expect(needsCategory({ ...expense, category, merchant })).toBe(false);
+  });
+
+  it.each([
+    ['中石化', 'energy'], ['中石油加油站', 'energy'], ['静态交通', 'parking'], ['停车场', 'parking'], ['高速', 'parking'],
+    ['ETC', 'parking'], ['平安车险', 'insurance'], ['途虎养车', 'maintenance'], ['汽车4S店', 'maintenance'], ['汽修保养', 'maintenance'],
+  ] as const)('keeps %s car tags through preview and import', (name, carCategory) => {
+    const merchant = `网上消费 财付通，${name}`;
+    const rows = parseImportedRows([{ 日期: '2026-12-01', 商户: merchant, 金额: '12' }], data.settings);
+    const next = appendTransactions(EMPTY_LEDGER, rowsToTransactions(rows, 'c', 'batch', data.settings));
+    const expected = { merchant, category: '出行交通', categoryConfidence: 'inferred', subjectId: 'car', carCategory };
+    expect(rows[0]).toMatchObject(expected);
+    expect(next.transactions[0]).toMatchObject(expected);
+  });
+
+  it('reclassifies history once, honoring learned rules across channels and preserving manual and non-personal rows', () => {
+    const learned = { ...rule, matchType: 'exact' as const, pattern: '财付通，星澜', category: '医疗教育' as const, beneficiary: 'child' as const };
+    const fuel = { ...expense, merchant: '网上消费 支付宝，中石化', category: '购物' as const, categoryConfidence: 'inferred' as const };
+    const rows: Transaction[] = [fuel, { ...expense, id: 'b', merchant: '财付通，瑞幸', categoryConfidence: 'uncertain' },
+      { ...expense, id: 'c', merchant: '微信支付-星澜' }, { ...fuel, id: 'd', categoryConfidence: 'confirmed' },
+      { ...fuel, id: 'e', type: 'repayment' }, { ...fuel, id: 'f', type: 'refund' }, { ...fuel, id: 'g', isWorkAdvance: true },
+      { ...expense, id: 'h', merchant: '支付宝，特约商户', categoryConfidence: 'uncertain' }];
+    const ledger = { ...data, categoryRules: [learned], transactions: rows };
+    const before = structuredClone(ledger);
+    const { next, classifiedCount, carTaggedCount } = autoClassifyAllExpenses(ledger);
+    expect(ledger).toEqual(before);
+    expect([classifiedCount, carTaggedCount]).toEqual([3, 1]);
+    expect(next.transactions.slice(0, 3)).toMatchObject([
+      { category: '出行交通', categoryConfidence: 'inferred', subjectId: 'car', carCategory: 'energy', reviewStatus: 'pending' },
+      { category: '餐饮', spendingNature: 'essential', categoryConfidence: 'inferred' },
+      { category: '医疗教育', categoryConfidence: 'learned', beneficiary: 'child' },
+    ]);
+    expect(next.transactions.slice(3)).toEqual(rows.slice(3));
+    expect(categoryRules(next)[0].hitCount).toBe(1);
+    expect(autoClassifyAllExpenses(next)).toEqual({ next, classifiedCount: 0, carTaggedCount: 0 });
   });
 
   it('prioritizes normalized exact matches over the longest keyword, built-ins and imported labels', () => {

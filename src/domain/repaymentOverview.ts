@@ -1,7 +1,7 @@
 import { addTransfer, checkCents, validDate, validateBankDocuments } from './accounts';
 import { calculateStatementPaymentStatus, calculateStatementRemaining, daysUntil } from './calculations';
 import { withJournal } from './journal';
-import { sumCents } from './money';
+import { parseMoneyToCents, sumCents } from './money';
 import type { Card, LedgerData, RepaymentRecord, Statement, StatementPaymentStatus, Transaction } from './types';
 
 export interface ProjectedStatement {
@@ -28,6 +28,8 @@ export interface RepaymentCard {
   settledStatements: StatementOverview[];
   knownRemainingCents: number;
   projectedStatement?: ProjectedStatement;
+  nextBill?: StatementOverview | ProjectedStatement;
+  totalDueCents: number;
   unbilledSpendCents: number;
   nearestDueDate?: string;
   daysLeft: number | null;
@@ -82,6 +84,10 @@ export function statementTransactions(transactions: Transaction[], card: Card, p
   });
 }
 
+function isDocumented(statement: Statement) {
+  return statement.coverageStatus !== 'missing' || statement.statementBalanceCents > 0 || statement.remainingAmountAsOfCents !== undefined;
+}
+
 function projectCycle(card: Card, today: string, transactions: Transaction[], statements: StatementOverview[]) {
   const current = statementCycle(card, today.slice(0, 7));
   const cycle = today >= current.endDate ? current : statementCycle(card, shiftDate(current.startDate, -1).slice(0, 7));
@@ -89,8 +95,7 @@ function projectCycle(card: Card, today: string, transactions: Transaction[], st
     .filter(tx => tx.transactionDate > cycle.endDate && tx.transactionDate <= today).map(spendChange)));
 
   // A paid bill still occupies its period. An empty 'missing' placeholder can be filled in place.
-  const documented = statements.some(({ statement }) => statement.statementPeriod === cycle.period
-    && (statement.coverageStatus !== 'missing' || statement.statementBalanceCents > 0 || statement.remainingAmountAsOfCents !== undefined));
+  const documented = statements.some(({ statement }) => statement.statementPeriod === cycle.period && isDocumented(statement));
   let projectedStatement: ProjectedStatement | undefined;
   if (!documented) {
     const matches = statementTransactions(transactions, card, cycle.period, today);
@@ -114,13 +119,28 @@ function groupBy<T>(rows: T[], key: (row: T) => string) {
   return groups;
 }
 
-function priority(row: RepaymentCard) {
-  if (row.knownRemainingCents > 0 && row.daysLeft !== null) {
-    if (row.daysLeft < 0) return 0;
-    if (row.daysLeft <= 5) return 1;
-    if (row.daysLeft <= 10) return 2;
-  }
-  return row.projectedStatement ? 3 : row.knownRemainingCents > 0 ? 4 : 5;
+export function repaymentCountdown(daysLeft: number | null, projected = false, paid = false): Pick<RepaymentCard, 'urgency' | 'statusLabel'> {
+  if (daysLeft === null) return paid ? { urgency: 'safe', statusLabel: '已还清 ✓' } : { urgency: 'unset', statusLabel: '无欠款' };
+  const urgency = daysLeft <= 3 ? 'critical' : daysLeft <= 7 ? 'soon' : daysLeft <= 15 ? 'watch' : 'safe';
+  const statusLabel = daysLeft < 0 ? `${projected ? '预计' : ''}已逾期 ${-daysLeft} 天`
+    : daysLeft === 0 ? '今日到期' : `还剩 ${daysLeft} 天`;
+  return { urgency, statusLabel };
+}
+
+function priority({ daysLeft, urgency }: RepaymentCard) {
+  if (daysLeft === null) return urgency === 'safe' ? 6 : 7;
+  if (daysLeft < 0) return 0;
+  if (daysLeft === 0) return 1;
+  return urgency === 'critical' ? 2 : urgency === 'soon' ? 3 : urgency === 'watch' ? 4 : 5;
+}
+
+function compareCards(a: RepaymentCard, b: RepaymentCard) {
+  const band = priority(a) - priority(b);
+  if (band || a.daysLeft === null || b.daysLeft === null) return band;
+  const days = a.daysLeft - b.daysLeft;
+  // An older delinquency always comes first, even when it is an estimate.
+  if (a.daysLeft < 0 && days) return days;
+  return Number(a.nextBill === a.projectedStatement) - Number(b.nextBill === b.projectedStatement) || days;
 }
 
 export function buildRepaymentOverview(data: LedgerData, today: string) {
@@ -151,31 +171,24 @@ export function buildRepaymentOverview(data: LedgerData, today: string) {
       ? projectCycle(card, today, transactionsByCard.get(card.id) ?? [], rows)
       : { projectedStatement: undefined, unbilledSpendCents: 0 };
     const knownRemainingCents = sumCents(openStatements.map(row => row.remainingCents));
-    const nearestDueDate = openStatements[0]?.statement.dueDate ?? projectedStatement?.dueDate;
+    const totalDueCents = knownRemainingCents + (projectedStatement?.balanceCents ?? 0);
+    const first = openStatements[0];
+    const projectedFirst = !!projectedStatement && (!first || projectedStatement.dueDate < first.statement.dueDate);
+    const nextBill = projectedFirst ? projectedStatement : first;
+    const nearestDueDate = projectedFirst ? projectedStatement.dueDate : first?.statement.dueDate;
     const daysLeft = nearestDueDate ? daysUntil(today, nearestDueDate) : null;
     const paid = settledStatements[0]?.paymentStatus === 'user_marked_paid' || settledStatements[0]?.paymentStatus === 'bank_confirmed_paid';
-    let urgency: RepaymentCard['urgency'] = 'unset';
-    let statusLabel = '无欠款';
-    if (knownRemainingCents > 0 && daysLeft !== null) {
-      urgency = daysLeft <= 0 ? 'critical' : daysLeft <= 5 ? 'soon' : daysLeft <= 10 ? 'watch' : 'safe';
-      statusLabel = daysLeft < 0 ? `已逾期 ${-daysLeft} 天` : daysLeft === 0 ? '今日到期' : '待还';
-    } else if (projectedStatement) {
-      urgency = 'watch';
-      statusLabel = '预估待核对';
-    } else if (paid) {
-      urgency = 'safe';
-      statusLabel = '已还清 ✓';
-    }
     cards.push({ card, openStatements, settledStatements, knownRemainingCents, projectedStatement, unbilledSpendCents,
-      nearestDueDate, daysLeft, urgency, statusLabel });
+      nextBill, totalDueCents, nearestDueDate, daysLeft, ...repaymentCountdown(daysLeft, projectedFirst, paid) });
   }
-  cards.sort((a, b) => priority(a) - priority(b) || (a.daysLeft ?? Infinity) - (b.daysLeft ?? Infinity));
+  cards.sort(compareCards);
 
+  // Sum the entire statement register, just like the liabilities in assets.ts.
+  const knownRemainingCents = sumCents(statements.map(row => row.remainingCents));
+  const projectedRemainingCents = sumCents(cards.map(row => row.projectedStatement?.balanceCents ?? 0));
   return {
-    cards,
-    // Deliberately sum the entire statement register, just like the liabilities in assets.ts.
-    knownRemainingCents: sumCents(statements.map(row => row.remainingCents)),
-    projectedRemainingCents: sumCents(cards.map(row => row.projectedStatement?.balanceCents ?? 0)),
+    cards, knownRemainingCents, projectedRemainingCents,
+    totalDueCents: knownRemainingCents + projectedRemainingCents,
     unbilledSpendCents: sumCents(cards.map(row => row.unbilledSpendCents)),
     declaredPaidCents: sumCents(data.repayments.filter(p => p.evidenceType === 'user_declared').map(p => p.amountCents)),
     confirmedPaidCents: sumCents(data.repayments.filter(p => p.evidenceType === 'bank_confirmed').map(p => p.amountCents)),
@@ -188,18 +201,30 @@ interface ConfirmStatementInput {
   cardId: string;
   period: string;
   balanceCents: number;
-  dueDate: string;
+  dueDate?: string;
   minimumPaymentCents?: number;
   note?: string;
 }
 
+/** Mail and PDF parsers report the bank's total in yuan, independently of detail rows. */
+export function parseStatementSummary({ billingMonth, statementTotal, dueDate }: {
+  billingMonth: string; statementTotal?: number | null; dueDate?: string;
+}) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(billingMonth) || statementTotal == null || !Number.isFinite(statementTotal)) return;
+  const balanceCents = parseMoneyToCents(statementTotal);
+  if (balanceCents <= 0) return;
+  return { period: billingMonth, balanceCents,
+    dueDate: dueDate && validDate(dueDate) && dueDate.slice(0, 7) >= billingMonth ? dueDate : undefined };
+}
+
 export function confirmProjectedStatement(data: LedgerData, input: ConfirmStatementInput): LedgerData {
-  const { cardId, period, balanceCents, dueDate } = input;
+  const { cardId, period, balanceCents } = input;
   const card = data.cards.find(row => row.id === cardId);
   if (!card || card.status !== 'active') throw new Error('请选择有效的活跃信用卡');
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new Error('账期须为有效的年和月');
-  if (!validDate(dueDate) || dueDate.slice(0, 7) < period) throw new Error('到期日无效或早于账期');
   const existing = data.statements.find(row => row.cardId === cardId && row.statementPeriod === period);
+  const dueDate = input.dueDate ?? (existing && isDocumented(existing) ? existing.dueDate : projectedDueDate(card, statementCycle(card, period).endDate));
+  if (!validDate(dueDate) || dueDate.slice(0, 7) < period) throw new Error('到期日无效或早于账期');
   const minimumPaymentCents = input.minimumPaymentCents ?? existing?.minimumPaymentCents ?? 0;
   if (checkCents(balanceCents) < 0 || checkCents(minimumPaymentCents) < 0 || minimumPaymentCents > balanceCents) {
     throw new Error('请核对本期应还和最低还款额');
@@ -240,4 +265,32 @@ export function recordStatementPayment(data: LedgerData, statementId: string, pa
 
 export function markStatementPaid(data: LedgerData, statementId: string, paidDate: string, bankAccountId?: string): LedgerData {
   return recordStatementPayment(data, statementId, paidDate, { bankAccountId, note: '标记已还清' });
+}
+
+// Return only the completed ledger: a failed payment must not leave a newly created bill behind.
+export function quickRepayStatement(data: LedgerData, cardId: string, bill: StatementOverview | ProjectedStatement,
+  input: { amountCents: number; paidDate: string; dueDate?: string; bankAccountId?: string }): LedgerData {
+  const amountCents = checkCents(input.amountCents, true);
+  let next = data;
+  let statementId: string;
+  if ('statement' in bill) {
+    const current = data.statements.find(row => row.id === bill.statement.id && row.cardId === cardId);
+    if (!current || calculateStatementRemaining(current, data.repayments) !== bill.remainingCents) {
+      throw new Error('账单余额已变化，请重新核对');
+    }
+    statementId = current.id;
+    if (amountCents !== bill.remainingCents) {
+      if (current.remainingAmountAsOfCents !== undefined) throw new Error('已有银行余额快照，不能修改待还金额');
+      // Correct only the unpaid portion, retaining earlier payments and the original minimum.
+      next = confirmProjectedStatement(data, { cardId, period: current.statementPeriod,
+        balanceCents: current.statementBalanceCents - bill.remainingCents + amountCents, dueDate: current.dueDate });
+    }
+  } else {
+    const matches = (row: Statement) => row.cardId === cardId && row.statementPeriod === bill.period;
+    if (data.statements.some(row => matches(row) && isDocumented(row))) throw new Error('该账期已建档，请核对正式账单');
+    next = confirmProjectedStatement(data, { cardId, period: bill.period, balanceCents: amountCents,
+      dueDate: input.dueDate ?? bill.dueDate, note: '按账单周期与流水核对建档' });
+    statementId = next.statements.find(matches)!.id;
+  }
+  return markStatementPaid(next, statementId, input.paidDate, input.bankAccountId);
 }

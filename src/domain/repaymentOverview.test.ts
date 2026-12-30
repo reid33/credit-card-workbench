@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEMO_DATA, emptyLedger } from '../storage/demoData';
 import {
   accountBalance, buildRepaymentOverview, calculateNetWorth, calculateStatementRemaining, confirmProjectedStatement,
-  markStatementPaid, recordStatementPayment, statementTransactions, type LedgerData, type Statement, type Transaction,
+  markStatementPaid, parseStatementSummary, quickRepayStatement, recordStatementPayment, statementTransactions, type LedgerData, type Statement, type Transaction,
 } from './index';
 
 const today = '2026-12-20';
@@ -58,7 +58,7 @@ describe('repayment overview', () => {
     expect(result.cards[0].projectedStatement).toMatchObject({ period: '2024-02', startDate: '2024-02-01', endDate: '2024-02-29',
       dueDate: '2024-03-05', balanceCents: 3000 });
     expect(result.unbilledSpendCents).toBe(500);
-    expect(result.urgentCount).toBe(0);
+    expect(result.urgentCount).toBe(1);
   });
 
   it('uses the last complete calendar month for cards without billing days, including across a year boundary', () => {
@@ -78,15 +78,112 @@ describe('repayment overview', () => {
     const result = buildRepaymentOverview(data, today);
     expect(result.knownRemainingCents).toBe(75000);
     expect(result.knownRemainingCents).toBe(calculateNetWorth(data).totalLiabilitiesCents);
-    expect(result.cards.map(row => row.card.id)).toEqual(['late', 'now', 'soon', 'watch', 'projection', 'later', 'idle']);
+    expect(result.cards.map(row => row.card.id)).toEqual(['late', 'now', 'soon', 'watch', 'later', 'projection', 'idle']);
     expect(result.cards[0]).toMatchObject({ knownRemainingCents: 25000, daysLeft: -21, statusLabel: '已逾期 21 天' });
     expect(result.cards[1].statusLabel).toBe('今日到期');
     expect(result.urgentCount).toBe(3);
+  });
+
+  it.each([
+    [-8, '2026-12-12', 'critical'], [0, today, 'critical'], [1, '2026-12-21', 'critical'], [3, '2026-12-23', 'critical'],
+    [4, '2026-12-24', 'soon'], [7, '2026-12-27', 'soon'], [8, '2026-12-28', 'watch'], [15, '2027-01-04', 'watch'],
+    [16, '2027-01-05', 'safe'],
+  ] as const)('uses the same countdown at %i days for estimates and formal bills', (daysLeft, dueDate, urgency) => {
+    const cards = [{ ...card, id: 'projected', dueDay: Number(dueDate.slice(-2)) }, card];
+    const result = buildRepaymentOverview({ ...base, cards, statements: [{ ...bill, dueDate }],
+      transactions: [{ ...tx('2026-12-01', 321), cardId: 'projected' }] }, today);
+    const statusLabel = daysLeft < 0 ? '已逾期 8 天' : daysLeft === 0 ? '今日到期' : `还剩 ${daysLeft} 天`;
+    expect(result.cards).toMatchObject([
+      { card: { id: card.id }, daysLeft, urgency, statusLabel },
+      { card: { id: 'projected' }, daysLeft, urgency, statusLabel: daysLeft < 0 ? `预计${statusLabel}` : statusLabel },
+    ]);
+    expect(result).toMatchObject({ totalDueCents: 12821, knownRemainingCents: 12500, projectedRemainingCents: 321,
+      urgentCount: daysLeft <= 7 ? 2 : 0 });
+  });
+
+  it('puts the oldest delinquency first, then orders by band, documentation and days, with paid and idle cards last', () => {
+    const dates = { safe: '2027-01-06', late: '2026-12-19', soon: '2026-12-27', three: '2026-12-23',
+      now: today, two: '2026-12-22', watch: '2026-12-28', paid: '2026-12-15' };
+    const statements = Object.entries(dates).map(([id, dueDate]) => ({ ...bill, id, cardId: id, dueDate }));
+    const cards = ['idle', ...Object.keys(dates)].map(id => ({ ...card, id }));
+    cards.push({ ...card, id: 'old', dueDay: 12 }, { ...card, id: 'one', dueDay: 21 });
+    const transactions = ['one', 'old'].map(cardId => ({ ...tx('2026-12-08', 500), cardId, id: cardId }));
+    const data = markStatementPaid({ ...base, cards, statements, transactions }, 'paid', today);
+    const result = buildRepaymentOverview(data, today);
+    expect(result.cards.map(row => row.card.id)).toEqual(['old', 'late', 'now', 'two', 'three', 'one', 'soon', 'watch', 'safe', 'paid', 'idle']);
+    expect(result.cards.slice(-2)).toMatchObject([{ urgency: 'safe', statusLabel: '已还清 ✓' }, { urgency: 'unset', statusLabel: '无欠款' }]);
+    expect(result.urgentCount).toBe(7);
+  });
+
+  it('targets the nearest bill on a mixed card and excludes unbilled spend from both totals', () => {
+    const data = { ...base, cards: [{ ...card, dueDay: 15 }], transactions: [tx('2026-12-04', 1500), tx(today, 300)],
+      statements: [{ ...bill, statementPeriod: '2026-11' }] };
+    const result = buildRepaymentOverview(data, today);
+    expect(result).toMatchObject({ totalDueCents: 14000, unbilledSpendCents: 300, urgentCount: 1,
+      cards: [{ totalDueCents: 14000, statusLabel: '预计已逾期 5 天', nextBill: { period: '2026-12' } }] });
+    const paid = quickRepayStatement(data, card.id, result.cards[0].nextBill!, { amountCents: 1500, paidDate: today });
+    expect(buildRepaymentOverview(paid, today)).toMatchObject({ totalDueCents: 12500, projectedCount: 0, urgentCount: 0 });
   });
 });
 
 describe('statement confirmation and payment', () => {
   const input = { cardId: card.id, period: '2026-12', balanceCents: 10101, dueDate: bill.dueDate };
+
+  it('imports a summary without details and updates it even after all detail rows have already been recorded', () => {
+    const summary = parseStatementSummary({ billingMonth: '2026-12', statementTotal: 45.67, dueDate: '2027-01-02' })!;
+    const first = confirmProjectedStatement(base, { ...summary, cardId: card.id });
+    expect(first.statements).toMatchObject([{ statementBalanceCents: 4567, dueDate: '2027-01-02', coverageStatus: 'summary_only' }]);
+    const transactions = [tx('2026-12-04', 4567)];
+    const imported = recordStatementPayment({ ...first, transactions }, first.statements[0].id, today, { amountCents: 100 });
+    const corrected = parseStatementSummary({ billingMonth: '2026-12', statementTotal: 50 })!;
+    const next = confirmProjectedStatement(imported, { ...corrected, cardId: card.id });
+    expect(next.statements).toMatchObject([{ id: first.statements[0].id, statementBalanceCents: 5000, dueDate: '2027-01-02' }]);
+    expect(next.transactions).toEqual(transactions);
+    expect(buildRepaymentOverview(next, today)).toMatchObject({ projectedCount: 0, totalDueCents: 4900 });
+  });
+
+  it('falls back to a clamped due day or close plus 20 days, ignoring unusable summaries', () => {
+    const mail = { billingMonth: '2026-12', statementTotal: 12, dueDate: 'invalid' };
+    for (const patch of [{ billingMonth: '2026-13' }, { billingMonth: '' }, { statementTotal: 0 },
+      { statementTotal: null }, { statementTotal: -1 }, { statementTotal: NaN }]) {
+      expect(parseStatementSummary({ ...mail, ...patch })).toBeUndefined();
+    }
+    for (const [billingDay, dueDay, expected] of [[10, 29, '2026-12-29'], [20, 3, '2027-01-03'],
+      [15, undefined, '2027-01-04'], [undefined, undefined, '2027-01-20']] as const) {
+      const data = { ...base, cards: [{ ...card, billingDay, dueDay }] };
+      const result = confirmProjectedStatement(data, { ...parseStatementSummary(mail)!, cardId: card.id });
+      expect(result.statements[0].dueDate).toBe(expected);
+    }
+    const february = { ...base, cards: [{ ...card, dueDay: 31 }] };
+    const result = confirmProjectedStatement(february, { ...parseStatementSummary({ ...mail, billingMonth: '2024-02' })!, cardId: card.id });
+    expect(result.statements[0].dueDate).toBe('2024-02-29');
+  });
+
+  it('confirms an adjusted estimate and pays it in one operation without duplicate payments or partial saves', () => {
+    const data = { ...base, transactions: [tx('2026-12-04', 10000)] };
+    const projection = buildRepaymentOverview(data, today).cards[0].projectedStatement!;
+    const payment = { amountCents: 10101, paidDate: today, dueDate: '2026-12-28' };
+    expect(() => quickRepayStatement(data, card.id, projection, { ...payment, paidDate: 'invalid' })).toThrow(/日期/);
+    const paid = quickRepayStatement(data, card.id, projection, payment);
+    expect(data.statements).toHaveLength(0);
+    expect(paid.statements).toMatchObject([{ statementPeriod: '2026-12', dueDate: payment.dueDate, statementBalanceCents: 10101 }]);
+    expect(paid.repayments).toMatchObject([{ statementId: paid.statements[0].id, amountCents: 10101, paidDate: today }]);
+    expect(buildRepaymentOverview(paid, today)).toMatchObject({ totalDueCents: 0, projectedCount: 0, cards: [{ statusLabel: '已还清 ✓' }] });
+    expect(() => quickRepayStatement(paid, card.id, projection, payment)).toThrow(/已建档/);
+  });
+
+  it('settles the corrected remainder without replacing earlier payments or overriding bank snapshots', () => {
+    const partial = recordStatementPayment({ ...base, statements: [bill] }, bill.id, today, { amountCents: 500 });
+    const row = buildRepaymentOverview(partial, today).cards[0].openStatements[0];
+    const payment = { amountCents: 12001, paidDate: today };
+    const paid = quickRepayStatement(partial, card.id, row, payment);
+    expect(paid.statements[0].statementBalanceCents).toBe(12501);
+    expect(paid.repayments.map(p => p.amountCents)).toEqual([500, 12001]);
+    expect(buildRepaymentOverview(paid, today).totalDueCents).toBe(0);
+    expect(() => quickRepayStatement(paid, card.id, row, payment)).toThrow(/已变化/);
+    const snapshot = { ...partial, statements: [{ ...bill, balanceAsOf: '2026-12-19', remainingAmountAsOfCents: 12500 }] };
+    expect(() => quickRepayStatement(snapshot, card.id, row, payment)).toThrow(/快照/);
+  });
 
   it('converts the projection once, preserves the statement ID and links a single debit for the remainder', () => {
     const data = { ...base, transactions: [tx('2026-12-04', 10000)] };

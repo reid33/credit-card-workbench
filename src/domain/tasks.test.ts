@@ -1,11 +1,95 @@
 import { describe, expect, it } from 'vitest';
 import { DEMO_DATA, DEMO_TODAY } from '../storage/demoData';
-import { generateTasks } from './tasks';
-import { EMPTY_LEDGER, type LedgerData } from './types';
+import { annualCardValues } from './cardValue';
+import { cardAnnualFeeHeadline, generateTasks, resolveAnnualFeePolicy } from './tasks';
+import { EMPTY_LEDGER, type Card, type LedgerData } from './types';
 
 const today = DEMO_TODAY;
 const statement = DEMO_DATA.statements[1];
 const ids = (data: LedgerData) => generateTasks(data, today).map(row => row.id);
+
+describe('annual fee policy and headline', () => {
+  const card: Card = { id: 'test', bankName: '星海银行', cardName: '星海卡', last4: '1234', creditLimitCents: 0,
+    status: 'active', tags: [], themeColor: '#000', annualFeeMonth: 1 };
+  const progress = { target: 6, completed: 4, updatedAt: today };
+
+  it.each(['终免', '终身免', '有效期内免年费', '免年费', '无需年费', '无年费'])('recognizes legacy free text: %s', waiverRuleText => {
+    const legacy = { ...card, waiverRuleText: `  ${waiverRuleText}  ` };
+    expect(resolveAnnualFeePolicy(legacy)).toBe('lifetime_free');
+    expect(cardAnnualFeeHeadline({ ...legacy, annualFeeCents: 0 })).toMatchObject({
+      status: 'lifetime_free', badge: '有效期免年费 ✓', gap: null,
+    });
+  });
+
+  it.each(['消费满 12 笔免年费', '刷 6 次免次年', '刷 ６ 享终免', '达标后终身免', '年消费 5000 元免年费',
+    '积分抵扣年费，达标无需年费', '消费后有效期内免年费', '首年免年费'])('keeps conditional waivers actionable: %s', waiverRuleText => {
+    for (const annualFeeCents of [undefined, 0]) {
+      const legacy = { ...card, annualFeeCents, waiverRuleText };
+      expect(resolveAnnualFeePolicy(legacy)).toBe('waivable');
+      const tracked = { ...legacy, waiverManualProgress: progress };
+      expect(cardAnnualFeeHeadline(tracked)).toMatchObject({ status: 'action_needed', gap: 2 });
+      expect(ids({ ...EMPTY_LEDGER, cards: [tracked] })).toEqual(['waiver:test']);
+    }
+  });
+
+  it('honors an explicit policy even when an unpriced legacy rule looks conditional', () => {
+    const legacy = { ...card, waiverRuleText: '消费满 12 笔免年费', waiverManualProgress: progress };
+    expect(resolveAnnualFeePolicy({ ...legacy, annualFeePolicy: 'rigid' })).toBe('rigid');
+    const free: Card = { ...legacy, annualFeePolicy: 'lifetime_free' };
+    expect(cardAnnualFeeHeadline(free).status).toBe('lifetime_free');
+    expect(ids({ ...EMPTY_LEDGER, cards: [free] })).toEqual([]);
+  });
+
+  it('never infers a free card from just a zero fee, a month or whitespace', () => {
+    expect(resolveAnnualFeePolicy(card)).toBe('unknown');
+    expect(cardAnnualFeeHeadline({ ...card, annualFeeCents: 0, waiverRuleText: '  ' })).toMatchObject({ status: 'unknown', gap: null });
+    expect(resolveAnnualFeePolicy({ ...card, waiverManualProgress: progress })).toBe('waivable');
+    expect(resolveAnnualFeePolicy({ ...card, annualFeeCents: 58000, waiverRuleText: '刷满 6 笔免年费' })).toBe('waivable');
+  });
+
+  it('distinguishes a fixed charge from a waivable fee without known progress', () => {
+    expect(cardAnnualFeeHeadline({ ...card, annualFeeCents: 88000 })).toMatchObject({
+      status: 'rigid', badge: '刚性年费 ¥880', gap: null,
+    });
+    expect(resolveAnnualFeePolicy({ ...card, annualFeeCents: 88000, waiverRuleText: '刚性年费' })).toBe('rigid');
+    expect(cardAnnualFeeHeadline({ ...card, annualFeePolicy: 'rigid' }).badge).toBe('刚性年费');
+    const waivable = { ...card, waiverRuleText: '刷满 6 笔' };
+    expect(cardAnnualFeeHeadline(waivable)).toMatchObject({ status: 'action_needed', detail: '刷满 6 笔', gap: null });
+    expect(cardAnnualFeeHeadline({ ...waivable, waiverManualProgress: { ...progress, target: 0 } }).gap).toBeNull();
+    expect(ids({ ...EMPTY_LEDGER, cards: [waivable] })).toEqual([]);
+  });
+
+  it('uses the explicit policy over legacy wording and keeps the task consistent with the numeric gap', () => {
+    const waivable: Card = { ...card, waiverRuleText: '消费满 6 笔免年费', annualFeePolicy: 'waivable', waiverManualProgress: progress };
+    expect(resolveAnnualFeePolicy(waivable)).toBe('waivable');
+    expect(cardAnnualFeeHeadline(waivable).badge).toBe('还差 2 笔免年费');
+    const priced = { ...waivable, annualFeeCents: 58000 };
+    expect(cardAnnualFeeHeadline(priced)).toMatchObject({ status: 'action_needed', badge: '还差 2 笔免 ¥580', gap: 2 });
+    const [task] = generateTasks({ ...EMPTY_LEDGER, cards: [priced] }, today);
+    expect(task).toMatchObject({ id: 'waiver:test', reason: expect.stringContaining('还差 2 笔免 ¥580') });
+    for (const completed of [6, 7]) {
+      const done = { ...priced, waiverManualProgress: { ...progress, completed } };
+      expect(cardAnnualFeeHeadline(done)).toMatchObject({ status: 'waived', badge: '已刷满免年费 ✓', gap: 0 });
+      expect(ids({ ...EMPTY_LEDGER, cards: [done] })).toEqual([]);
+    }
+  });
+
+  it('keeps amount-based progress in yuan and the fee in cents', () => {
+    const amount = { ...card, waiverRuleText: '年消费满 100 元', annualFeeCents: 58050,
+      waiverManualProgress: { ...progress, target: 100, completed: 98.8 } };
+    expect(cardAnnualFeeHeadline(amount)).toMatchObject({ gap: 1.2, badge: '还差 1.2 元免 ¥580.50',
+      detail: expect.stringContaining('98.8 元 / 100 元') });
+  });
+
+  it.each(['lifetime_free', 'rigid'] as const)('ignores stale progress for %s without suppressing real costs or debt', annualFeePolicy => {
+    const updated = { ...card, annualFeePolicy, annualFeeCents: 58000, waiverRuleText: '6 次刷免', waiverManualProgress: progress };
+    const data: LedgerData = { ...EMPTY_LEDGER, cards: [updated], statements: [{ ...statement, cardId: card.id, dueDate: today }],
+      transactions: [{ ...DEMO_DATA.transactions[0], cardId: card.id, type: 'annual_fee', transactionDate: today, amountCents: 58000 }] };
+    expect(resolveAnnualFeePolicy(updated)).toBe(annualFeePolicy);
+    expect(ids(data)).toEqual([`due:${statement.id}`]);
+    expect(annualCardValues(data, '2026', today)[0]).toMatchObject({ waiverGap: null, waiverDifficulty: 0, netCostCents: 58000 });
+  });
+});
 
 describe('unified task queue', () => {
   it('orders by priority, links exact targets and treats even a half-yuan mismatch as P0', () => {

@@ -65,6 +65,39 @@ describe('advisor ledger projection', () => {
     expect(result.actions[0].to).toBe('/cards');
   });
 
+  it.each(['年费和刷免进度', '综合概览'])('excludes explicit and inferred free cards from missing months and stale progress for %s', question => {
+    const data: LedgerData = { ...emptyLedger(), cards: [
+      { ...DEMO_DATA.cards[0], annualFeeMonth: undefined, annualFeePolicy: 'lifetime_free' },
+      { ...DEMO_DATA.cards[1], annualFeeMonth: undefined, waiverRuleText: '有效期内免年费', annualFeeCents: 0 },
+      { ...DEMO_DATA.cards[2], annualFeeMonth: 1, waiverRuleText: '终免' },
+      { ...DEMO_DATA.cards[3], annualFeeMonth: undefined, waiverRuleText: '消费满 12 笔免年费',
+        waiverManualProgress: { completed: 10, target: 12, updatedAt: today } },
+    ] };
+    const { brief } = buildLedgerBriefForAi(data, today, question);
+    expect(brief.highlights).toContainEqual({ label: '未设年费月', value: '1 张' });
+    const facts = brief.facts.join('\n');
+    expect(facts).not.toMatch(/C0[123].*(刷免进度|年费月份未设置|优先核对)/);
+    expect(facts).toMatch(/C04.*年费月份未设置.*还差 2 笔/);
+    if (question !== '综合概览') {
+      expect(brief.highlights).toContainEqual({ label: '本月 / 下月年费节点', value: '0 张' });
+      expect(brief.highlights).toContainEqual({ label: '刷免未达标提醒', value: '0 项' });
+      expect(facts).toContain('C01 有效期免年费 ✓');
+    }
+  });
+
+  it('reports zero missing months for a free-only wallet and never sends raw conditional rule text to the model', () => {
+    const data: LedgerData = { ...emptyLedger(), cards: [
+      { ...DEMO_DATA.cards[0], annualFeeMonth: undefined, waiverRuleText: '无需年费' },
+    ] };
+    expect(answerLocalQuestion(data, today, '年费').highlights).toContainEqual({ label: '未设年费月', value: '0 张' });
+    const rule = '私密备注：消费满 12 笔免年费';
+    data.cards.push({ ...DEMO_DATA.cards[1], annualFeeMonth: 1, waiverRuleText: rule, waiverManualProgress: undefined });
+    const { brief } = buildLedgerBriefForAi(data, today, '年费');
+    expect(brief.highlights).toContainEqual({ label: '本月 / 下月年费节点', value: '1 张' });
+    expect(brief.facts.join('\n')).toContain('可刷免，进度待核对');
+    expect(JSON.stringify(brief)).not.toContain('私密备注');
+  });
+
   it.each(['年费和刷免进度', '综合概览'])('includes only anonymized manual progress and the active missing-month count for %s', question => {
     const data: LedgerData = { ...DEMO_DATA, cards: [
       { ...DEMO_DATA.cards[0], annualFeeMonth: undefined, waiverManualProgress: { completed: 8, target: 10, updatedAt: today } },

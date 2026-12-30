@@ -4,6 +4,7 @@ export * from './calculations';
 export * from './repaymentOverview';
 export * from './analytics';
 export * from './diagnostics';
+export * from './dataQuality';
 export * from './assets';
 export * from './workLedger';
 export * from './entities';

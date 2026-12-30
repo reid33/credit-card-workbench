@@ -1,7 +1,7 @@
 import { benefitStatus } from './benefits';
 import { sumCents } from './money';
 import { valuePoints } from './points';
-import { generateTasks } from './tasks';
+import { cardAnnualFeeHeadline, generateTasks } from './tasks';
 import type { CardReward, LedgerData } from './types';
 
 export type ValueSort = 'netCents' | 'potentialCents' | 'taskCount' | 'netCostCents' | 'waiverDifficulty';
@@ -32,7 +32,7 @@ export function annualCardValues(data: LedgerData, year: string, today: string, 
     const potentialCents = unusedCents + (pointShares.get(card.id) ?? 0);
     const taskCount = tasks.filter(task => task.cardIds?.includes(card.id)).length;
     const progress = card.waiverManualProgress;
-    const waiverGap = progress ? Math.max(0, progress.target - progress.completed) : null;
+    const waiverGap = cardAnnualFeeHeadline(card).gap;
     const waiverDifficulty = progress && progress.target > 0 && waiverGap ? waiverGap / progress.target : 0;
     const review = card.status === 'active' && (netCents < 0 || (netCents === 0 && taskCount > 0 && !!waiverGap));
     return { card, cashbackCents, redeemedCents, savedCents, grossCostCents, recoveredCents, netCostCents,

@@ -2,11 +2,10 @@ import { familyCashFlow } from './accounts';
 import { analyzeSpending, SPENDING_TIERS } from './analytics';
 import { analyzeAssets } from './assets';
 import { daysUntil, feeLabel, periodMonths } from './calculations';
-import { annualCardValues } from './cardValue';
 import { analyzeEntities } from './entities';
 import { formatCents, sumCents } from './money';
 import { buildRepaymentOverview } from './repaymentOverview';
-import { generateTasks } from './tasks';
+import { annualFeeOverview, generateTasks, waiverProgressUnit } from './tasks';
 import { BENEFICIARY_LABELS, CATEGORIES, type LedgerData } from './types';
 import { listWorkBooks, summarizeWorkLedger } from './workLedger';
 
@@ -127,41 +126,44 @@ export function buildLedgerBriefForAi(data: LedgerData, today: string, question:
   if (overview || topics.includes('annual_fee')) {
     const tasks = generateTasks(data, today);
     const reminders = new Set(tasks.filter(item => item.id.startsWith('waiver:')).map(item => item.cardIds?.[0]));
-    const currentMonth = Number(today.slice(5, 7));
-    const cards = annualCardValues(data, today.slice(0, 4), today, 'waiverDifficulty', tasks)
-      .map(({ card, waiverGap }) => ({ card, waiverGap, left: card.status === 'active' && card.annualFeeMonth
-        ? (card.annualFeeMonth - currentMonth + 12) % 12 : Infinity }))
-      .sort((a, b) => a.left - b.left);
-    const unset = cards.filter(({ card }) => card.status === 'active' && !card.annualFeeMonth).length;
+    const calendar = annualFeeOverview(data.cards, today);
+    const unset = calendar.unset.length;
     if (overview) {
       const urgent = tasks.filter(task => task.priority === 'P0' || task.priority === 'P1').length;
       facts.push(`当前有 ${urgent} 项高优先级待办，其中刷免提醒 ${reminders.size} 项。`);
     } else {
-      const soon = cards.filter(row => row.left <= 1).length;
+      const soon = calendar.urgent.length;
       facts.push(`本月或下月预计到年费月的有 ${soon} 张卡。刷免按人工进度核算，实际扣费以银行为准。`);
       metric('本月 / 下月年费节点', `${soon} 张`);
       metric('刷免未达标提醒', `${reminders.size} 项`);
     }
     facts.push(`在用卡中有 ${unset} 张未设年费月。`);
     metric('未设年费月', `${unset} 张`);
-    for (const { card, waiverGap, left } of cards) {
-      const progress = card.waiverManualProgress;
-      if (!progress && (overview || card.status === 'archived')) continue;
+    for (const { card, headline, monthsLeft, missingMonth } of calendar.rows) {
       const ref = refs.get(card.id);
+      // Only the generated badge is safe for the model; detail may contain the raw bank rule.
+      if (headline.status === 'lifetime_free') {
+        if (!overview && card.status === 'active') facts.push(`${ref} ${headline.badge}。`);
+        continue;
+      }
+      const progress = headline.gap === null ? undefined : card.waiverManualProgress;
+      if (!progress && (overview || card.status === 'archived')) continue;
+      const when = monthsLeft === 0 ? '本月' : monthsLeft === 1 ? '下月' : '';
+      const date = missingMonth ? '年费月份未设置' : when ? `${when}（${card.annualFeeMonth} 月）` : `预计 ${card.annualFeeMonth} 月`;
+      if (!progress) {
+        facts.push(`${ref} ${date}，${headline.badge}。`);
+        continue;
+      }
       // Keep both yuan amounts independently maskable by the privacy formatter.
-      const money = /元|[¥￥]|金额/.test(card.waiverRuleText ?? '') && !/笔|次/.test(card.waiverRuleText ?? '');
-      const unit = (n: number) => `${n.toLocaleString('zh-CN')} ${money ? '元' : '笔'}`;
-      const ratio = progress
-        ? `${money ? unit(progress.completed) : progress.completed.toLocaleString('zh-CN')}/${unit(progress.target)}` : '';
-      const summary = `${ref} 刷免进度${ratio ? ` ${ratio}` : '未录入'}`;
+      const unit = waiverProgressUnit(card);
+      const completed = `${progress.completed.toLocaleString('zh-CN')}${unit === '元' ? ' 元' : ''}`;
+      const summary = `${ref} 刷免进度 ${completed}/${progress.target.toLocaleString('zh-CN')} ${unit}`;
       if (card.status === 'archived') {
         facts.push(`${summary}（已归档）。`);
         continue;
       }
-      const when = left === 0 ? '本月' : left === 1 ? '下月' : '';
-      const date = !card.annualFeeMonth ? '年费月份未设置' : when ? `${when}（${card.annualFeeMonth} 月）` : `预计 ${card.annualFeeMonth} 月`;
-      const gap = waiverGap === null ? '' : waiverGap ? `，还差 ${unit(waiverGap)}` : '，已达标';
-      facts.push(`${summary}，${date}${gap}${reminders.has(card.id) ? '，请优先核对' : ''}。`);
+      const conclusion = headline.status === 'waived' ? '已达标' : headline.badge;
+      facts.push(`${summary}，${date}，${conclusion}${reminders.has(card.id) ? '，请优先核对' : ''}。`);
     }
     route('查看卡片与年费', '/cards');
   }

@@ -5,6 +5,7 @@ import type { InvestmentPolicy } from './wealthPolicy';
 import type { RewardPlan } from './recommendation';
 
 export type CardStatus = 'active' | 'archived';
+export type AnnualFeePolicy = 'lifetime_free' | 'waivable' | 'rigid';
 export type TransactionType =
   | 'expense'
   | 'refund'
@@ -95,6 +96,8 @@ export interface Card {
   creditLimitCents: number;
   billingDay?: number;
   dueDay?: number;
+  annualFeePolicy?: AnnualFeePolicy;
+  annualFeeCents?: number;
   annualFeeMonth?: number;
   waiverRuleText?: string;
   waiverManualProgress?: WaiverProgress;

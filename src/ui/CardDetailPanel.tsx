@@ -1,14 +1,9 @@
 import { useMemo, useState } from 'react';
 import { CalendarClock, ChevronDown, Search, SlidersHorizontal } from 'lucide-react';
-import { sumCents, type Card, type Transaction } from '../domain';
+import { annualFeeOverview, cardAnnualFeeHeadline, sumCents, type Card, type Transaction } from '../domain';
 import { Badge, Button, CardSurface, Modal, TableWrap, cn, formatTransactionType, inputClass } from './components';
 import { useLedger } from './context';
 import { usePrivacy } from './privacy';
-
-function monthsUntilAnnualFee(feeMonth: number, currentMonthNum: number): number {
-  const diff = feeMonth - currentMonthNum;
-  return diff >= 0 ? diff : diff + 12;
-}
 
 export function AnnualFeeBanner({
   onBatchEdit,
@@ -18,27 +13,10 @@ export function AnnualFeeBanner({
   compact?: boolean;
 }) {
   const { data, repository } = useLedger();
-  const currentMonthNum = Number(repository.today.slice(5, 7));
-  const activeCards = data.cards.filter(c => c.status === 'active');
+  const { text } = usePrivacy();
+  const today = repository.today;
+  const analysis = useMemo(() => annualFeeOverview(data.cards, today), [data.cards, today]);
 
-  const analysis = useMemo(() => {
-    const urgent: Array<{ card: Card; monthsLeft: number }> = [];
-    const upcoming: Array<{ card: Card; monthsLeft: number }> = [];
-    const unset: Card[] = [];
-
-    for (const card of activeCards) {
-      if (!card.annualFeeMonth) {
-        unset.push(card);
-        continue;
-      }
-      const left = monthsUntilAnnualFee(card.annualFeeMonth, currentMonthNum);
-      if (left <= 1) urgent.push({ card, monthsLeft: left });
-      else if (left <= 2) upcoming.push({ card, monthsLeft: left });
-    }
-    return { urgent, upcoming, unset };
-  }, [activeCards, currentMonthNum]);
-
-  if (!activeCards.length) return null;
   if (!analysis.urgent.length && !analysis.upcoming.length && !analysis.unset.length) return null;
 
   const hasUrgent = analysis.urgent.length > 0;
@@ -68,27 +46,25 @@ export function AnnualFeeBanner({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-extrabold">年费与刷免提醒</h3>
-              {hasUrgent && <Badge tone="red">{analysis.urgent.length} 张本月/下月扣年费</Badge>}
-              {hasUpcoming && <Badge tone="amber">{analysis.upcoming.length} 张 2 个月内扣年费</Badge>}
+              {hasUrgent && <Badge tone="red">{analysis.urgent.length} 张本月/下月到年费节点</Badge>}
+              {hasUpcoming && <Badge tone="amber">{analysis.upcoming.length} 张 2 个月后到年费节点</Badge>}
               {analysis.unset.length > 0 && <Badge tone="slate">{analysis.unset.length} 张待设年费月</Badge>}
             </div>
             <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-              {analysis.urgent.map(({ card, monthsLeft }) => (
+              {analysis.urgent.map(({ card, monthsLeft, headline }) => (
                 <span key={card.id} className="font-bold text-rose-800">
                   ● {card.bankName} {card.cardName}（{card.last4}）：
-                  {monthsLeft === 0 ? '本月扣年费' : '下月扣年费'}
-                  {card.waiverRuleText ? ` · ${card.waiverRuleText}` : ''}
+                  {monthsLeft === 0 ? '本月' : '下月'} · {text(headline.badge)}
                 </span>
               ))}
-              {analysis.upcoming.map(({ card }) => (
+              {analysis.upcoming.map(({ card, headline }) => (
                 <span key={card.id} className="font-semibold text-amber-900">
-                  ● {card.bankName} {card.cardName}（{card.last4}）：预计 {card.annualFeeMonth} 月扣年费
-                  {card.waiverRuleText ? ` · ${card.waiverRuleText}` : ''}
+                  ● {card.bankName} {card.cardName}（{card.last4}）：预计 {card.annualFeeMonth} 月 · {text(headline.badge)}
                 </span>
               ))}
               {!hasUrgent && !hasUpcoming && analysis.unset.length > 0 && (
                 <span className="text-slate-600">
-                  还有 {analysis.unset.length} 张卡尚未填写年费月份与还款日，补全后首页将自动按红/橙/蓝紧急度倒计时预警。
+                  还有 {analysis.unset.length} 张卡未设年费月，核对后可开启年费提醒。
                 </span>
               )}
             </div>
@@ -116,6 +92,7 @@ export function CardTransactionsModal({
   onClose: () => void;
 }) {
   const { formatCents } = usePrivacy();
+  const fee = cardAnnualFeeHeadline(card);
   const [monthFilter, setMonthFilter] = useState('all');
   const [keyword, setKeyword] = useState('');
   const [visibleCount, setVisibleCount] = useState(15);
@@ -163,7 +140,7 @@ export function CardTransactionsModal({
           </div>
           <div>
             <span className="text-slate-400">年费节点</span>
-            <p className="mt-0.5 font-extrabold text-slate-800">{card.annualFeeMonth ? `预计 ${card.annualFeeMonth} 月` : '待补充'}</p>
+            <p className="mt-0.5 font-extrabold text-slate-800">{fee.status === 'lifetime_free' ? fee.badge : card.annualFeeMonth ? `预计 ${card.annualFeeMonth} 月` : '待补充'}</p>
           </div>
           <div>
             <span className="text-slate-400">筛选消费合计</span>
@@ -171,7 +148,7 @@ export function CardTransactionsModal({
           </div>
         </div>
 
-        {card.waiverRuleText && (
+        {fee.status !== 'lifetime_free' && card.waiverRuleText && (
           <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
             刷免规则：{card.waiverRuleText}
           </p>

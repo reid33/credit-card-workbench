@@ -12,7 +12,7 @@ import { CollectionGuide } from './CollectionGuide';
 import { billLast4, MailBillImporter, type ParsedMailBill } from './MailBillImporter';
 import { AnnualFeeBanner, BatchCardEditorModal, CardTransactionsModal } from './CardDetailPanel';
 import {
-  buildRepaymentOverview, checkCents, confirmProjectedStatement, daysUntil, parseMoneyToCents,
+  buildRepaymentOverview, cardAnnualFeeHeadline, checkCents, confirmProjectedStatement, daysUntil, parseMoneyToCents,
   parseStatementSummary, recordStatementPayment, repaymentCountdown, spendingAccounts, statementCycle, statementTransactions, validDate,
 } from '../domain';
 import type { Card, Category, CoverageStatus, LedgerData, ProjectedStatement, RepaymentCard, Statement, StatementOverview, Transaction } from '../domain';
@@ -60,7 +60,10 @@ export function CardsPage() {
     />
     <AnnualFeeBanner onBatchEdit={() => setShowBatchEdit(true)} />
     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{visible.map((card) => {
-      const progress = card.waiverManualProgress;
+      const fee = cardAnnualFeeHeadline(card);
+      const free = fee.status === 'lifetime_free';
+      const progress = free ? undefined : card.waiverManualProgress;
+      const tags = free ? card.tags.filter(tag => !/^待补.*年费/.test(tag)) : card.tags;
       const cardTxs = data.transactions.filter((item) => item.cardId === card.id);
       const expenseTxs = cardTxs.filter((item) => item.type === 'expense');
       const systemCount = expenseTxs.length;
@@ -79,15 +82,15 @@ export function CardsPage() {
           <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3">
             <div><p className="text-[11px] text-slate-400">信用额度</p><p className="mt-1 text-xs font-black">{card.creditLimitCents > 0 ? formatCents(card.creditLimitCents) : '待补充'}</p></div>
             <div><p className="text-[11px] text-slate-400">账单/还款日</p><p className="mt-1 text-xs font-black">{card.billingDay || card.dueDay ? `${card.billingDay ?? '-'} / ${card.dueDay ?? '-'}日` : '待补充'}</p></div>
-            <div><p className="text-[11px] text-slate-400">年费节点</p><p className="mt-1 text-xs font-black">{card.annualFeeMonth ? `预计 ${card.annualFeeMonth} 月` : '待补充'}</p></div>
+            <div><p className="text-[11px] text-slate-400">年费节点</p><p className="mt-1 text-xs font-black">{free ? fee.badge : card.annualFeeMonth ? `预计 ${card.annualFeeMonth} 月` : '待补充'}</p></div>
           </div>
           <div className="mt-3 flex items-center justify-between rounded-lg bg-brand/5 px-3 py-2 text-xs">
             <span className="font-semibold text-slate-600">已录消费 {systemCount} 笔 · 合计 {formatCents(totalExpenseCents)}</span>
             <span className="font-bold text-brand">查看明细 →</span>
           </div>
-          <div className="mt-3 flex flex-wrap gap-1.5">{card.tags.map((tag) => <Badge key={tag} tone={tag.includes('待') ? 'amber' : 'slate'}>{tag}</Badge>)}</div>
+          <div className="mt-3 flex flex-wrap gap-1.5">{tags.map((tag) => <Badge key={tag} tone={tag.includes('待') ? 'amber' : 'slate'}>{tag}</Badge>)}</div>
           {progress && <div className="mt-4"><div className="mb-2 flex justify-between text-xs font-bold text-slate-500"><span>人工刷免进度</span><span>{progress.completed.toLocaleString()} / {progress.target.toLocaleString()}</span></div><Progress value={progress.completed / progress.target * 100} color="bg-mint" /><p className="mt-2 text-xs text-slate-400">系统内消费笔数参考：{systemCount} 笔（不替代人工核定）</p></div>}
-          {!progress && card.waiverRuleText && <p className="mt-3 text-xs text-slate-500">刷免规则：{card.waiverRuleText}</p>}
+          {!free && !progress && card.waiverRuleText && <p className="mt-3 text-xs text-slate-500">刷免规则：{card.waiverRuleText}</p>}
         </div>
         <div className="mt-4 flex justify-between border-t border-slate-100 pt-3">
           <Button variant="soft" className="px-2.5 py-1 text-xs" onClick={() => setInspecting(card)}>消费记录 ({cardTxs.length})</Button>

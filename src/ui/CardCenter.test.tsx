@@ -42,6 +42,35 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it('keeps lifetime-free cards out of both banners and shows the policy in the card list and detail', async () => {
+  vi.spyOn(IndexedDbRepository.prototype, 'load').mockResolvedValue({ ...DEMO_DATA, cards: [
+    { ...DEMO_DATA.cards[0], annualFeeMonth: undefined, annualFeePolicy: 'lifetime_free', tags: ['待补年费规则', '常用'] },
+    { ...DEMO_DATA.cards[1], annualFeeMonth: 1, waiverRuleText: '终身免' },
+  ] });
+  await act(async () => root.render(<App key="free-cards" />));
+  expect(host.textContent).not.toMatch(/年费与刷免提醒|待设年费月|待补年费规则|人工刷免进度|待补充/);
+  expect(host.textContent?.match(/有效期免年费 ✓/g)).toHaveLength(2);
+  expect(host.textContent).toContain('常用');
+  await click('消费记录 (', host);
+  const detail = document.querySelector('[role="dialog"]')!;
+  expect(detail.textContent).toContain('有效期免年费 ✓');
+  expect(detail.textContent).not.toMatch(/待补充|刷免规则/);
+  await act(async () => host.querySelector<HTMLElement>('[aria-label="财富总览"]')!.click());
+  expect(host.textContent).toContain('家庭净资产');
+  expect(host.textContent).not.toContain('年费与刷免提醒');
+});
+
+it('still warns about a conditional waiver and counts only applicable missing months', async () => {
+  vi.spyOn(IndexedDbRepository.prototype, 'load').mockResolvedValue({ ...DEMO_DATA, cards: [
+    { ...DEMO_DATA.cards[0], annualFeeMonth: 1, waiverRuleText: '消费满 12 笔免年费' },
+    { ...DEMO_DATA.cards[1], annualFeeMonth: undefined, waiverRuleText: '无年费' },
+    { ...DEMO_DATA.cards[2], annualFeeMonth: undefined },
+  ] });
+  await act(async () => root.render(<App key="mixed-cards" />));
+  expect(host.textContent).toContain('1 张待设年费月');
+  expect(host.textContent).toContain('下月 · 还差 4 笔免年费');
+});
+
 it('shares the task count across the bell, card center and dashboard and resolves tasks in place', async () => {
   const count = generateTasks(DEMO_DATA, DEMO_TODAY).length;
   expect(bell().textContent).toBe(String(count));

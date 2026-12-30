@@ -1,5 +1,8 @@
 import { analyzeAssets } from './assets';
 import { familyCashFlow } from './accounts';
+import {
+  advisorQuestionInContext, answerLocalQuestion, buildLedgerBriefForAi, localAnswerFromBrief, restoreAdvisorRefs,
+} from './aiBrief';
 import { saveCategoryRule } from './categoryLearner';
 import { analyzeEntities, physicalSubjects } from './entities';
 import { formatCents } from './money';
@@ -21,29 +24,155 @@ export interface AiEngineConfig {
   geminiModel?: string;
   ollamaUrl?: string;
   ollamaModel?: string;
+  allowDataBrief?: boolean;
 }
 
 export const AI_CONFIG_KEY = 'spendlens.ai.config';
+const defaults = {
+  provider: 'local', geminiModel: 'gemini-2.5-flash', ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'qwen2.5:7b', allowDataBrief: true,
+} satisfies AiEngineConfig;
 
 export function readAiConfig(): AiEngineConfig {
   try {
     const raw = localStorage.getItem(AI_CONFIG_KEY);
-    if (!raw) return { provider: 'local', geminiModel: 'gemini-2.5-flash', ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'qwen2.5:7b' };
+    if (!raw) return { ...defaults };
     const parsed = JSON.parse(raw) as Partial<AiEngineConfig>;
     return {
       provider: parsed.provider === 'gemini' || parsed.provider === 'ollama' ? parsed.provider : 'local',
       geminiApiKey: parsed.geminiApiKey ?? '',
-      geminiModel: parsed.geminiModel || 'gemini-2.5-flash',
-      ollamaUrl: parsed.ollamaUrl || 'http://127.0.0.1:11434',
-      ollamaModel: parsed.ollamaModel || 'qwen2.5:7b',
+      geminiModel: parsed.geminiModel || defaults.geminiModel,
+      ollamaUrl: parsed.ollamaUrl || defaults.ollamaUrl,
+      ollamaModel: parsed.ollamaModel || defaults.ollamaModel,
+      allowDataBrief: parsed.allowDataBrief !== false,
     };
   } catch {
-    return { provider: 'local', geminiModel: 'gemini-2.5-flash', ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'qwen2.5:7b' };
+    return { ...defaults };
   }
 }
 
 export function saveAiConfig(config: AiEngineConfig) {
   try { localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(config)); } catch { /* ignore */ }
+}
+
+export interface AdvisorTurn {
+  question: string;
+  answer: string;
+  source?: AiEngineConfig['provider'];
+}
+
+export type AdvisorReply = ReturnType<typeof answerLocalQuestion> & {
+  source: AiEngineConfig['provider'];
+  hint?: string;
+};
+
+interface AdvisorInput {
+  question: string;
+  history: readonly AdvisorTurn[];
+  data: LedgerData;
+  today: string;
+  config: AiEngineConfig;
+  privacyHidden: boolean;
+}
+
+type Message = { role: 'user' | 'assistant'; content: string };
+
+async function requestGemini(config: AiEngineConfig, messages: Message[], system?: string): Promise<string> {
+  const model = encodeURIComponent(config.geminiModel?.trim() || defaults.geminiModel);
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: 'POST', signal: AbortSignal.timeout(30000),
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.geminiApiKey!.trim() },
+    body: JSON.stringify({
+      systemInstruction: system ? { parts: [{ text: system }] } : undefined,
+      contents: messages.map(({ role, content }) => ({ role: role === 'assistant' ? 'model' : 'user', parts: [{ text: content }] })),
+      generationConfig: system ? { temperature: 0.1 } : { responseMimeType: 'application/json', temperature: 0 },
+    }),
+  });
+  if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+  const json = await res.json();
+  return json?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+}
+
+async function requestOllama(config: AiEngineConfig, messages: Message[], system: string): Promise<string> {
+  const base = (config.ollamaUrl || defaults.ollamaUrl).replace(/\/$/, '');
+  const res = await fetch(`${base}/api/chat`, {
+    method: 'POST', signal: AbortSignal.timeout(30000), headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: config.ollamaModel || defaults.ollamaModel, stream: false, options: { temperature: 0.1 },
+      messages: [{ role: 'system', content: system }, ...messages],
+    }),
+  });
+  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
+  const json = await res.json();
+  return json?.message?.content ?? '';
+}
+
+// Previous replies contain display names restored on this device. Re-encode
+// them and remove known ledger literals even when pasted into a follow-up.
+function advisorMessages(data: LedgerData, cardRefMap: Record<string, string>, history: AdvisorTurn[], question: string) {
+  const replacements = new Map<string, string>();
+  function hide(value?: string, replacement = '【已隐藏】') {
+    if (value?.trim()) replacements.set(value.trim(), replacement);
+  }
+  Object.entries(cardRefMap).forEach(([ref, name], index) => {
+    const card = data.cards[index];
+    hide(name, ref);
+    hide(card.cardName, ref);
+    hide(card.last4, ref);
+    hide(card.bankName);
+  });
+  for (const bank of data.bankAccounts ?? []) {
+    hide(bank.alias); hide(bank.bankName); hide(bank.last4);
+  }
+  listWorkBooks(data).forEach((book, i) => hide(book.name, `W${String(i + 1).padStart(2, '0')}`));
+  for (const row of data.transactions) { hide(row.merchant); hide(row.note); }
+  for (const row of data.statements) hide(row.sourceNote);
+  for (const row of data.repayments) hide(row.note);
+  for (const row of data.workEntries ?? []) { hide(row.title); hide(row.note); }
+  for (const row of data.incomeRecords ?? []) { hide(row.source); hide(row.note); }
+  for (const row of data.accountTransfers ?? []) hide(row.note);
+  const literals = [...replacements].sort(([a], [b]) => b.length - a.length);
+  function clean(text: string) {
+    for (const [value, replacement] of literals) {
+      if (text.includes(value)) text = text.split(value).join(replacement);
+    }
+    return text.replace(/尾号\s*\d{4}|\d{12,}/g, '【数字已隐藏】');
+  }
+  const messages: Message[] = [];
+  for (const turn of history) {
+    messages.push({ role: 'user', content: clean(turn.question) }, { role: 'assistant', content: clean(turn.answer) });
+  }
+  messages.push({ role: 'user', content: clean(question) });
+  return messages;
+}
+
+export async function askFinancialAdvisor(input: AdvisorInput): Promise<AdvisorReply> {
+  const { question, data, today, config, privacyHidden } = input;
+  const history = input.history.slice(-6);
+  const contextual = advisorQuestionInContext(question, history);
+  const local = (hint: string): AdvisorReply => ({ ...answerLocalQuestion(data, today, contextual), source: 'local', hint });
+  if (privacyHidden) return local('隐私遮蔽已开启，本次仅在本机核算。');
+  if (config.allowDataBrief === false) return local('已关闭脱敏汇总分享，本次仅在本机核算。');
+  if (config.provider === 'local') return local('已使用本机实时账本核算。');
+  if (config.provider === 'gemini' && !config.geminiApiKey?.trim()) return local('未配置 Gemini API Key，已自动使用本地核算。');
+
+  const result = buildLedgerBriefForAi(data, today, contextual);
+  const fallback = localAnswerFromBrief(data, result);
+  try {
+    const system = [
+      '你是私人财务顾问。请用简洁、专业的中文纯文本回答当前问题，先给结论，再给可操作的核对建议。',
+      '仅以下最新账本事实可作为依据，历史对话只用于理解追问。不得编造数字、交易、原因或声称已执行操作；信息不足请明确说明。',
+      '金额为人民币。预估金额与正式待还必须分开；保留 C01 等卡片代号及 W01 等单位账本代号，不猜测真实名称。',
+      JSON.stringify(result.brief),
+    ].join('\n');
+    const messages = advisorMessages(data, result.cardRefMap, history.filter(turn => !turn.source || turn.source === config.provider), question);
+    const text = config.provider === 'gemini'
+      ? await requestGemini(config, messages, system) : await requestOllama(config, messages, system);
+    if (!text.trim()) throw new Error('顾问未返回回答');
+    return { ...fallback, answer: restoreAdvisorRefs(text.trim(), result.cardRefMap, data), source: config.provider };
+  } catch {
+    const name = config.provider === 'gemini' ? 'Gemini' : 'Ollama';
+    return { ...fallback, source: 'local', hint: `${name} 暂时无法回答，已自动切换到本地精确核算。` };
+  }
 }
 
 export type CopilotPlan =
@@ -283,19 +412,7 @@ export async function parseCopilotCommand(
   try {
     let text = '';
     if (config.provider === 'gemini' && config.geminiApiKey) {
-      const model = encodeURIComponent(config.geminiModel || 'gemini-2.5-flash');
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(config.geminiApiKey.trim())}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json', temperature: 0 },
-        }),
-      });
-      if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
-      const json = await res.json();
-      text = json?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+      text = await requestGemini(config, [{ role: 'user', content: prompt }]);
     } else if (config.provider === 'ollama') {
       const base = (config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/$/, '');
       const res = await fetch(`${base}/api/generate`, {

@@ -1,6 +1,6 @@
 import { familyCashFlow, validDate } from './accounts';
 import { analyzeAssets } from './assets';
-import { daysUntil } from './calculations';
+import { daysUntil, withRepaymentsAsOf } from './calculations';
 import { analyzeDataQuality, diagnoseAbnormalFees } from './dataQuality';
 import { formatCents, sumCents } from './money';
 import {
@@ -44,6 +44,7 @@ function ledgerCoverage(data: LedgerData, today: string) {
 
 /** Local projection. Only the allow-listed, anonymized fields in aiBrief may leave the device. */
 export function getFinancialFacts(data: LedgerData, today: string) {
+  data = withRepaymentsAsOf(data, today);
   const repayment = buildRepaymentOverview(data, today);
   const month = today.slice(0, 7);
   const annualFees = annualFeeOverview(data.cards, today);
@@ -182,7 +183,7 @@ export function buildTodayBrief(data: LedgerData, today: string) {
     if (!row || !row.card.waiverManualProgress) continue;
     const { card, headline } = row;
     candidates.set(task.id, { id: task.id, kind: 'waiver', cardId, title: `${cardName(card)} · ${headline.badge}`,
-      reason: `预计 ${card.annualFeeMonth} 月收年费 · ${headline.detail} 更新于 ${row.card.waiverManualProgress.updatedAt.slice(0, 10)}`,
+      reason: headline.staleProgress ? task.reason : `预计 ${card.annualFeeMonth} 月收年费 · ${headline.detail} 更新于 ${row.card.waiverManualProgress.updatedAt.slice(0, 10)}`,
       targetRoute: task.targetRoute });
   }
   for (const item of feeDecisions(facts)) candidates.set(item.id, item);
@@ -203,8 +204,7 @@ export type RepaymentInput = QuickPaymentInput & { today: string; cardId: string
 );
 
 function prepareRepayment(data: LedgerData, input: RepaymentInput, reservedId?: string) {
-  const { cardId, today, paidDate, statementId, period } = input;
-  if (!validDate(today) || !validDate(paidDate) || paidDate > today) throw new Error('请检查还款日期，不能晚于今天');
+  const { cardId, today, statementId, period } = input;
   const row = buildRepaymentOverview(data, today).cards.find(item => item.card.id === cardId);
   if (!row) throw new Error('找不到对应的信用卡');
   const formal = statementId !== undefined;

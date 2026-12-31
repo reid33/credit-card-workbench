@@ -44,7 +44,7 @@ describe('repayment overview', () => {
     const result = buildRepaymentOverview(data, today);
     expect(result).toMatchObject({ knownRemainingCents: 0, projectedCount: 1, projectedRemainingCents: 10000, unbilledSpendCents: 5500 });
     expect(result.cards[0].projectedStatement).toEqual({ period: '2026-12', startDate: '2026-11-11', endDate: '2026-12-10',
-      balanceCents: 10000, dueDate: '2026-12-29', transactionCount: 5 });
+      balanceCents: 10000, dueDate: '2026-12-29', transactionCount: 5, deductedRepaymentCents: 1500 });
     expect(statementTransactions(transactions, card, '2026-12', today).map(t => t.amountCents)).toEqual([10000, 500, 2000, 700, 800]);
     expect(statementTransactions(transactions, card, '2026-12').map(t => t.amountCents)).toEqual([10000, 9000, 500, 2000, 3000]);
     const excess = { ...data, transactions: [...transactions, tx('2026-12-20', 15000, 'repayment')] };
@@ -129,6 +129,18 @@ describe('repayment overview', () => {
 });
 
 describe('statement confirmation and payment', () => {
+  it('requires the original bank total when an imported payment has reduced the estimate', () => {
+    const data = { ...base, transactions: [tx('2026-12-04', 10000), tx('2026-12-12', 3000, 'repayment')] };
+    const estimate = buildRepaymentOverview(data, today).cards[0].projectedStatement!;
+    const payment = { amountCents: 3000, paidDate: '2026-12-12', today };
+    for (const balanceCents of [undefined, 7000]) {
+      expect(() => quickRepayStatement(data, card.id, estimate, { ...payment, balanceCents })).toThrow(/银行原始账单/);
+    }
+    const next = quickRepayStatement(data, card.id, estimate, { ...payment, balanceCents: 10000 });
+    const synced = confirmProjectedStatement(next, { cardId: card.id, period: estimate.period, balanceCents: 10000 });
+    expect(buildRepaymentOverview(synced, today).knownRemainingCents).toBe(7000);
+  });
+
   const input = { cardId: card.id, period: '2026-12', balanceCents: 10101, dueDate: bill.dueDate };
 
   it('imports a summary without details and updates it even after all detail rows have already been recorded', () => {

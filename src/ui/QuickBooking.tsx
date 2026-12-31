@@ -18,6 +18,7 @@ import {
   expenseDecision,
   INCOME_TYPES,
   NATURE_LABELS,
+  ollamaOrigin,
   parseCopilotCommand,
   parseSpokenAmount,
   physicalSubjects,
@@ -203,10 +204,15 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
   const batches = bookingBatches(data).sort().reverse();
   const [selected, setSelected] = useState('');
   const batch = batches.includes(selected) ? selected : batches[0];
-  const problems = draftErrors(data, drafts);
   const today = repository.today;
+  const problems = draftErrors(data, drafts, today);
   const locked = parsing || busy;
   const asking = dialogMode === 'advisor';
+  const provider = asking ? aiConfig.provider : aiConfig.bookingProvider ?? 'local';
+  let invalidOllama = false;
+  if (provider === 'ollama') {
+    try { ollamaOrigin(aiConfig.ollamaUrl); } catch { invalidOllama = true; }
+  }
 
   useLayoutEffect(() => {
     try {
@@ -342,7 +348,7 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
     try {
       const id = undo ? batch : `quick-${Date.now()}-${crypto.randomUUID()}`;
       if (!undo && planRevision !== dataRevision) throw new Error('账本已变化，请重新解析预览后再入账');
-      await updateData(undo ? undoBatch(data, id) : commitDrafts(data, drafts, id), dataRevision);
+      await updateData(undo ? undoBatch(data, id) : commitDrafts(data, drafts, id, today), dataRevision);
       setUndoPoint(undefined);
       const message = undo ? '整批已撤销，关联还款同步撤回' : `${drafts.length} 笔已一次入账，可在下方整批撤销`;
       notify(message); setSuccess(message); setSelected(undo ? '' : id);
@@ -353,7 +359,7 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
 
   function updateAi(patch: Partial<AiEngineConfig>) {
     const next = { ...aiConfig, ...patch };
-    if (aiConfig.provider === 'local' && patch.geminiApiKey?.trim()) next.provider = 'gemini';
+    if (asking && aiConfig.provider === 'local' && patch.geminiApiKey?.trim()) next.provider = 'gemini';
     if ('geminiApiKey' in patch || 'geminiModel' in patch) {
       probeId.current++;
       setConnection(null);
@@ -388,10 +394,10 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
         <div className="flex items-center gap-2">
           <ShieldCheck className="shrink-0 text-emerald-700" size={16} />
           <span>
-            当前引擎：<b>{aiConfig.provider === 'local' ? '纯本地零联网引擎' : aiConfig.provider === 'gemini' ? `Google Gemini (${aiConfig.geminiModel?.trim() || DEFAULT_GEMINI_MODEL})` : `本机 Ollama (${aiConfig.ollamaModel})`}</b>
-            {' · '}{hidden ? '隐私遮蔽中，仅在本机处理' : aiConfig.provider === 'local' || aiConfig.allowDataBrief === false
-              ? '仅在本机处理' : aiConfig.provider === 'gemini' && !aiConfig.geminiApiKey?.trim() ? '请先填写 API Key'
-              : !asking ? '仅解析指令，确认后才入账' : aiConfig.provider === 'gemini' ? '问答使用全盘脱敏画像' : '问答使用脱敏汇总'}
+            当前引擎：<b>{provider === 'local' ? '纯本地零联网引擎' : provider === 'gemini' ? `Google Gemini (${aiConfig.geminiModel?.trim() || DEFAULT_GEMINI_MODEL})` : `本机 Ollama (${aiConfig.ollamaModel})`}</b>
+            {' · '}{hidden ? '隐私遮蔽中，仅在本机处理' : provider === 'local' || aiConfig.allowDataBrief === false
+              ? '仅在本机处理' : provider === 'gemini' && !aiConfig.geminiApiKey?.trim() ? '请先填写 API Key'
+              : invalidOllama ? '地址无效，仅在本机处理' : !asking ? '仅解析脱敏指令，确认后才入账' : provider === 'gemini' ? '问答使用全盘脱敏画像' : '问答使用脱敏汇总'}
           </span>
         </div>
         <button type="button" aria-expanded={showConfig} onClick={() => setShowConfig(v => !v)} className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-100">
@@ -402,26 +408,26 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
       {showConfig && (
         <fieldset disabled={locked} className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold text-slate-700">AI 引擎：</span>
+            <span className="font-bold text-slate-700">{asking ? '财务问答' : '记账 / 教规则'}引擎：</span>
             {([['local', '纯本地引擎（推荐·零联网）'], ['gemini', 'Google 免费 Gemini API（BYOK）'], ['ollama', '本机 Ollama 大模型']] as const).map(([key, label]) => (
-              <button key={key} type="button" aria-pressed={aiConfig.provider === key}
-                onClick={() => updateAi({ provider: key })}
-                className={cn('rounded-lg px-2.5 py-1.5 font-bold', aiConfig.provider === key ? 'bg-navy text-white' : 'border border-slate-200 bg-white text-slate-600')}>
+              <button key={key} type="button" aria-pressed={provider === key}
+                onClick={() => updateAi(asking ? { provider: key } : { bookingProvider: key })}
+                className={cn('rounded-lg px-2.5 py-1.5 font-bold', provider === key ? 'bg-navy text-white' : 'border border-slate-200 bg-white text-slate-600')}>
                 {label}
               </button>
             ))}
           </div>
-          {aiConfig.provider !== 'ollama' && <>
+          {(provider === 'gemini' || (asking && provider === 'local')) && <>
             <div className="grid gap-2 sm:grid-cols-2">
               <Field label="Gemini API Key（仅存本机浏览器）">
-                <input className={inputClass} type="password" autoComplete="off" placeholder="粘贴后自动启用 Gemini" value={aiConfig.geminiApiKey ?? ''} onChange={e => updateAi({ geminiApiKey: e.target.value })} />
+                <input className={inputClass} type="password" autoComplete="off" placeholder={asking ? '粘贴后启用 Gemini 问答' : '填写 Gemini API Key'} value={aiConfig.geminiApiKey ?? ''} onChange={e => updateAi({ geminiApiKey: e.target.value })} />
               </Field>
               <Field label="模型名称">
                 <input className={inputClass} placeholder={DEFAULT_GEMINI_MODEL} value={aiConfig.geminiModel ?? DEFAULT_GEMINI_MODEL} onChange={e => updateAi({ geminiModel: e.target.value })} />
               </Field>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="secondary" disabled={hidden || aiConfig.provider !== 'gemini' || connection === 'testing'}
+              <Button type="button" variant="secondary" disabled={hidden || provider !== 'gemini' || connection === 'testing'}
                 onClick={() => void checkConnection()}>测试连接</Button>
               <span role="status" aria-live="polite">
                 {!connection ? <Badge>未测试</Badge> : connection === 'testing' ? <Badge tone="blue">测试中…</Badge>
@@ -431,9 +437,9 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
               <span className="text-slate-500">仅探测 Gemini，不发送财务数据。</span>
             </div>
           </>}
-          {aiConfig.provider === 'ollama' && (
+          {provider === 'ollama' && (
             <div className="grid gap-2 sm:grid-cols-2">
-              <Field label="本机 Ollama 地址">
+              <Field label="本机 Ollama 地址" hint="仅支持 127.0.0.1、localhost 或 [::1]，超时 30 秒">
                 <input className={inputClass} value={aiConfig.ollamaUrl ?? 'http://127.0.0.1:11434'} onChange={e => updateAi({ ollamaUrl: e.target.value })} />
               </Field>
               <Field label="本地模型名">
@@ -444,10 +450,10 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
           <label className="flex cursor-pointer items-start gap-2 font-semibold leading-5 text-ink">
             <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-brand" checked={aiConfig.allowDataBrief !== false}
               onChange={event => updateAi({ allowDataBrief: event.target.checked })} />
-            允许向 Gemini / Ollama 发送脱敏财务汇总（不含卡号尾号与原始商户）
+            允许向选定引擎发送脱敏财务汇总或脱敏指令（不含卡号尾号与原始商户）
           </label>
           <p className="leading-5 text-slate-600">问答发送脱敏问题和最近最多 6 轮同引擎对话。Gemini 接收资产、收支、全部在用卡、异常费用及单位账本等全盘画像，Ollama 接收相关汇总。卡片与单位使用代号。Gemini 失败后可重试或选择本地精确核算。</p>
-          <p className="leading-5 text-slate-600">记账与归类单独解析，所选模型会收到指令原文、分类和单位账本选项。关闭分享或开启隐私遮蔽后，问答和指令都仅在本机处理。</p>
+          <p className="leading-5 text-slate-600">记账与教规则默认仅用本地解析。切换到对应模式可单独选择引擎，模型只接收脱敏指令、分类和账本代号。关闭分享或开启隐私遮蔽后，问答和指令都仅在本机处理。</p>
         </fieldset>
       )}
 

@@ -27,7 +27,8 @@ export function MerchantColumnPicker({ rows, column, onChange }: {
 export function ImportPreflightPanel({ report, children }: { report: ImportPreflight; children?: ReactNode }) {
   const { text, formatCents } = usePrivacy();
   const { summary, issues, hasBlocking } = report;
-  const counts = `${summary.newRows} 笔新流水、${summary.statementCount} 份正式账单`;
+  const counts = `${summary.newRows} 笔新流水、${summary.statementCount} 份正式账单`
+    + (summary.failedRows ? ` · ${summary.failedRows} 行解析失败` : '');
   const duplicates = summary.duplicateRows ? ` · ${summary.duplicateRows} 笔疑似重复` : '';
   return <div className="space-y-2 text-xs leading-5">
     {!issues.length ? <p role="status" className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 font-bold text-emerald-800">

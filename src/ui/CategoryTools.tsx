@@ -181,12 +181,12 @@ function RuleLibrary({ onClose }: { onClose: () => void }) {
 export function ManualExpense({ onClose, initial }: { onClose: () => void; initial?: {
   cardId: string; date: string; amountCents: number; scene: string; category: Category; note: string;
 } }) {
-  const { data } = useLedger();
+  const { data, repository } = useLedger();
   const { save, busy } = useSave();
   const cards = spendingAccounts(data).filter(card => card.status === 'active');
   const { text } = usePrivacy();
   const [cardId, setCard] = useState(initial?.cardId ?? cards[0]?.id ?? '');
-  const [date, setDate] = useState(initial?.date ?? new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(initial?.date ?? repository.today);
   const [period, setPeriod] = useState('');
   const [merchant, setMerchant] = useState(initial?.scene ?? '');
   const [amount, setAmount] = useState(initial ? String(initial.amountCents / 100) : '');

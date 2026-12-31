@@ -184,7 +184,7 @@ export function AnnualValue() {
         <td>{formatCents(row.netCostCents)}<p className="text-xs text-slate-500">追回 {formatCents(row.recoveredCents)}</p></td>
         <td className={cn('font-black', row.netCents < 0 ? 'text-red-600' : 'text-emerald-700')}>{formatCents(row.netCents, true)}</td>
         <td>{formatCents(row.potentialCents)}<p className="text-xs text-slate-500">含权益 {formatCents(row.unusedCents)}</p></td>
-        <td>{row.taskCount} 项待办<p className="text-xs text-slate-500">{row.waiverGap === null ? '刷免未设置' : row.waiverGap ? `刷免尚差 ${hidden ? '•••••' : row.waiverGap}（${(row.waiverDifficulty * 100).toFixed(1)}%）` : '刷免已达标'}</p></td>
+        <td>{row.taskCount} 项待办<p className="text-xs text-slate-500">{row.staleProgress ? '本周期刷免进度待更新' : row.waiverGap === null ? '刷免未设置' : row.waiverGap ? `刷免尚差 ${hidden ? '•••••' : row.waiverGap}（${(row.waiverDifficulty * 100).toFixed(1)}%）` : '刷免已达标'}</p></td>
       </tr>)}</tbody></table></TableWrap>
       <p className="mt-4 text-xs leading-6 text-slate-500">成本按年费、利息和违约金扣除已退回金额。当前可兑现积分在关联卡间均分，管理负担按当前待办与人工进度展示。使用中卡片若净收益为负，或为零且同时有待办和刷免缺口，则提示复核。</p>
     </CardSurface>

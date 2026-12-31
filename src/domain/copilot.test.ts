@@ -8,6 +8,7 @@ import {
   askFinancialAdvisor,
   familyCashFlow,
   listWorkBooks,
+  ollamaOrigin,
   parseCopilotCommand,
   parseLocalCopilot,
   setWorkAdvance,
@@ -48,7 +49,7 @@ describe('copilot natural language & multi-book work ledger', () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ candidates: [{ content: { parts: [{ text }] } }] }));
     vi.stubGlobal('fetch', fetch);
     const plan = await parseCopilotCommand('所有亲密付算在老婆头上', DEMO_DATA, '2026-12-29', {
-      provider: 'gemini', geminiApiKey: 'test-only-placeholder',
+      provider: 'local', bookingProvider: 'gemini', geminiApiKey: 'test-only-placeholder',
     });
     expect(plan).toMatchObject({ kind: 'learn_rule', source: 'gemini', beneficiary: 'spouse' });
     const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
@@ -56,12 +57,51 @@ describe('copilot natural language & multi-book work ledger', () => {
     expect(body.systemInstruction).toBeUndefined();
   });
 
+  it('defaults an advisor-only Gemini config to local booking and rule learning', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    for (const command of ['星海工资卡消费35元', '所有亲密付算在老婆头上']) {
+      const plan = await parseCopilotCommand(command, DEMO_DATA, '2026-12-29', { provider: 'gemini', geminiApiKey: 'test-only-placeholder' });
+      expect(plan.source).toBe('local');
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['gemini', 'ollama'] as const)('sends only coded books and redacted booking intent through %s', async bookingProvider => {
+    const text = JSON.stringify({ kind: 'work_transfer', workBookId: 'book-1', pattern: 'keyword-1' });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ response: text, candidates: [{ content: { parts: [{ text }] } }] }));
+    vi.stubGlobal('fetch', fetch);
+    const data = { ...DEMO_DATA, workBooks: [{ id: 'private-book', name: '虚构专项名称', kind: 'custom' as const }] };
+    const plan = await parseCopilotCommand('把办公用品采购划入虚构专项名称，星海工资卡尾号4321，备注甲', data, '2026-12-29', {
+      provider: 'local', bookingProvider, geminiApiKey: 'test-only-placeholder', ollamaUrl: 'http://[::1]:11434',
+    });
+    expect(plan).toMatchObject({ kind: 'work_transfer', workBookId: 'private-book', pattern: '办公用品采购', source: bookingProvider });
+    const request = fetch.mock.calls[0][1]!;
+    expect(request.body).toContain('book-1');
+    expect(request.body).not.toMatch(/虚构专项名称|private-book|外单位垫付账本|办公用品采购|星海|4321|备注甲/);
+    if (bookingProvider === 'ollama') expect(request).toMatchObject({ redirect: 'error', signal: expect.any(AbortSignal) });
+  });
+
+  it('refuses non-loopback Ollama for both prompts before fetch', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    for (const ollamaUrl of ['https://example.invalid', 'http://localhost.example.invalid', 'http://localhost@other', 'http://127.1', 'file://localhost']) {
+      expect(() => ollamaOrigin(ollamaUrl)).toThrow(/回环/);
+      const config = { provider: 'ollama', bookingProvider: 'ollama', ollamaUrl } as const;
+      const today = '2026-12-29';
+      expect((await parseCopilotCommand('消费1元', DEMO_DATA, today, config)).source).toBe('local');
+      const reply = await askFinancialAdvisor({ question: '还有哪些没还', data: DEMO_DATA, history: [], today, config, privacyHidden: false });
+      expect(reply.source).toBe('local');
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each(['gemini', 'ollama'] as const)('keeps commands and book names local when sharing is disabled (%s)', async provider => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     const command = '把办公用品采购划入外单位垫付账本';
     const plan = await parseCopilotCommand(command, DEMO_DATA, '2026-12-29', {
-      provider, allowDataBrief: false, geminiApiKey: 'unit-test-placeholder',
+      provider, bookingProvider: provider, allowDataBrief: false, geminiApiKey: 'unit-test-placeholder',
     });
     expect(plan).toEqual(parseLocalCopilot(command, DEMO_DATA, '2026-12-29'));
     expect(fetch).not.toHaveBeenCalled();

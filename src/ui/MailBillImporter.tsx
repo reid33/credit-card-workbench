@@ -2,10 +2,10 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, FileUp, Mail, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import {
   appendTransactions, categoryRules, confirmProjectedStatement, documentNeedsReview, importBankKey,
-  isSuspectedMiscFee, isUnnamedExpense, parseStatementSummary, remapMerchant, runImportPreflight, selectImportDocuments,
+  importImpact, importStatementSummary, isSuspectedMiscFee, isUnnamedExpense, remapMerchant, runImportPreflight, selectImportDocuments,
   type Card, type ImportDocument, type ImportStatement, type LedgerData, type PreflightIssue,
 } from '../domain';
-import { fileFingerprint, parseImportedRows, rowsToTransactions, type ParsedImportRow, type RawImportedRow } from '../domain/importers';
+import { fileFingerprint, parseImportSource, rowsToTransactions, type ImportRowFailure, type ParsedImportRow, type RawImportedRow } from '../domain/importers';
 import { probeLocalDisk, type LocalDiskHealth } from '../storage';
 import { Badge, Button, CardSurface, Field, inputClass, Modal, SectionHeading } from './components';
 import { ImportPreflightPanel, MerchantColumnPicker } from './ImportPreflightPanel';
@@ -62,7 +62,7 @@ export interface ParsedMailBill {
   note?: string;
 }
 
-const canImport = (bill: ParsedMailBill) => bill.rows.length > 0 || !!parseStatementSummary(bill);
+const canImport = (bill: ParsedMailBill) => bill.rows.length > 0 || !!importStatementSummary(bill);
 
 export function billLast4(bill: ParsedMailBill) {
   const valid = (value?: string) => value && /^\d{4}$/.test(value) && value !== '0000';
@@ -73,6 +73,7 @@ interface StagedBill {
   bill: ParsedMailBill;
   batchId: string;
   rows: Array<{ raw: RawImportedRow; parsed: ParsedImportRow; cardId: string }>;
+  failures?: ImportRowFailure[];
   statement?: ImportStatement;
   error?: string;
 }
@@ -112,16 +113,16 @@ function stageMail(data: LedgerData, selected: ParsedMailBill[]): MailDraft {
   const sources = selected.map((bill, index): StagedBill => {
     const batchId = `mail-${index}`;
     try {
-      const raw = bill.rows.filter(row => Object.values(row).some(Boolean));
-      const parsed = parseImportedRows(raw, data.settings, `${bill.bankName} ${bill.billingMonth}`, rules);
-      const summary = parseStatementSummary(bill);
-      if (!parsed.length && !summary) throw new Error('未识别到有效明细或账单摘要');
+      const parsed = parseImportSource(bill.rows, data.settings, `${bill.bankName} ${bill.billingMonth} · 第 ${index + 1} 份`, rules, batchId);
+      if (parsed.failures.length) return { bill, batchId, rows: [], failures: parsed.failures, error: '明细解析不完整，已暂停整份账单' };
+      const summary = importStatementSummary(bill);
+      if (!parsed.rows.length && !summary) throw new Error('未识别到有效明细或账单摘要');
       const tail = billLast4(bill);
       const statement = summary && { ...summary, cardId: resolveCard(bill.bankName, tail) };
-      const rows = parsed.map((item, i) => {
-        const value = raw[i].cardLast4;
+      const rows = parsed.rows.map(({ raw, parsed: item }) => {
+        const value = raw.cardLast4;
         const rowTail = value && /^\d{4}$/.test(value) && value !== '0000' ? value : tail;
-        return { raw: raw[i], parsed: item, cardId: resolveCard(bill.bankName, rowTail) };
+        return { raw, parsed: item, cardId: resolveCard(bill.bankName, rowTail) };
       });
       return { bill, batchId, rows, statement };
     } catch (err) {
@@ -145,6 +146,7 @@ function checkMail(draft: MailDraft, choices: MailChoices, today: string) {
     }),
   }));
   const report = runImportPreflight(base, {
+    failures: sources.flatMap(source => source.failures ?? []),
     transactions: documents.flatMap(doc => doc.transactions),
     statements: documents.flatMap(doc => doc.statement ? [doc.statement] : []),
     newCards: newCards.filter(card => target(card.id) === card.id),
@@ -396,19 +398,15 @@ export function MailBillImporter({
         syncedStatements.add(`${statement.cardId}:${statement.period}`);
       }
 
-      if (transactions.length) {
-        const batchId = `batch-${crypto.randomUUID().slice(0, 8)}`;
-        const additions = transactions.map(row => ({ ...row, importBatchId: batchId }));
-        const batch = {
-          id: batchId,
-          createdAt: new Date().toISOString(),
-          sourceName: `邮箱一键导入（${documents.length} 封账单）`,
-          fingerprint: fileFingerprint(documents.map(doc => doc.bill.id).join(',')),
-          transactionIds: additions.map(t => t.id),
-          status: 'active' as const,
-        };
-        nextData = { ...appendTransactions(nextData, additions), importBatches: [...data.importBatches, batch] };
-      }
+      const batchId = `batch-${crypto.randomUUID().slice(0, 8)}`;
+      const additions = transactions.map(row => ({ ...row, importBatchId: batchId }));
+      const batch = {
+        id: batchId, createdAt: new Date().toISOString(), sourceName: `邮箱一键导入（${documents.length} 封账单）`,
+        fingerprint: fileFingerprint(documents.map(doc => doc.bill.id).join(',')),
+        transactionIds: additions.map(t => t.id), impact: importImpact(data, nextData), status: 'active' as const,
+      };
+      if (additions.length) nextData = appendTransactions(nextData, additions);
+      nextData = { ...nextData, importBatches: [...data.importBatches, batch] };
       await updateData(nextData);
       setReview(undefined);
       const paused = draft.sources.length - documents.length;
@@ -594,7 +592,7 @@ export function MailBillImporter({
         <div className="space-y-4">
           <p className="text-sm text-slate-600">共 {review.draft.sources.length} 封，健康 {review.plan.healthy.length} 封，
             暂停 {review.draft.sources.length - review.plan.healthy.length} 封。取消不会写入卡片、账单或流水。</p>
-          {review.plan.documents.length > 0 && <ImportPreflightPanel report={review.plan.report} />}
+          {(review.plan.documents.length > 0 || review.plan.report.failures.length > 0) && <ImportPreflightPanel report={review.plan.report} />}
           {review.cardWarnings.map(issue => <Field key={issue.id} label={`${issue.title} · 选择归属`}>
             <select className={inputClass} value={review.choices.targets[issue.cardId] ?? ''} disabled={autoImporting}
               onChange={e => recheckMail({ ...review.choices, targets: { ...review.choices.targets, [issue.cardId]: e.target.value } })}>
@@ -623,7 +621,8 @@ export function MailBillImporter({
             <Button variant="ghost" disabled={autoImporting} onClick={() => setReview(undefined)}>取消</Button>
             <Button disabled={autoImporting || !review.plan.healthy.length}
               onClick={() => void saveMail(review.draft, review.plan.healthy)}>仅导入健康账单（{review.plan.healthy.length} 封）</Button>
-            <Button variant="danger" disabled={autoImporting || review.plan.documents.length !== review.draft.sources.length}
+            <Button variant="danger" disabled={autoImporting || review.plan.documents.length !== review.draft.sources.length
+              || review.plan.report.issues.some(issue => issue.code === 'INVALID_STATEMENT_DATE')}
               onClick={() => void saveMail(review.draft, review.plan.documents)}>我已知晓，仍然全部导入</Button>
           </div>
         </div>

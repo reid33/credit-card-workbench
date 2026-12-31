@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEMO_DATA, DEMO_TODAY } from '../storage/demoData';
 import { annualCardValues } from './cardValue';
-import { cardAnnualFeeHeadline, generateTasks, resolveAnnualFeePolicy } from './tasks';
+import { annualFeeOverview, cardAnnualFeeHeadline, generateTasks, resolveAnnualFeePolicy } from './tasks';
 import { EMPTY_LEDGER, type Card, type LedgerData } from './types';
 
 const today = DEMO_TODAY;
@@ -12,6 +12,17 @@ describe('annual fee policy and headline', () => {
   const card: Card = { id: 'test', bankName: '星海银行', cardName: '星海卡', last4: '1234', creditLimitCents: 0,
     status: 'active', tags: [], themeColor: '#000', annualFeeMonth: 1 };
   const progress = { target: 6, completed: 4, updatedAt: today };
+
+  it.each([2025, undefined])('expires completed progress in a new year (stored year: %s)', waiverProgressYear => {
+    const tracked = { ...card, waiverProgressYear, waiverManualProgress: { completed: 12, target: 12, updatedAt: '2025-12-31' } };
+    expect(cardAnnualFeeHeadline(tracked, '2025-12-31').status).toBe('waived');
+    const nextYear = '2026-01-01';
+    expect(annualFeeOverview([tracked], nextYear).urgent[0].headline).toMatchObject({ status: 'action_needed',
+      gap: null, badge: expect.stringContaining('本周期未核对') });
+    const ledger = { ...EMPTY_LEDGER, cards: [tracked] };
+    expect(generateTasks(ledger, nextYear)).toMatchObject([{ id: 'waiver:test', title: expect.stringContaining('待更新') }]);
+    expect(annualCardValues(ledger, '2026', nextYear)[0].waiverGap).toBeNull();
+  });
 
   it.each(['终免', '终身免', '有效期内免年费', '免年费', '无需年费', '无年费'])('recognizes legacy free text: %s', waiverRuleText => {
     const legacy = { ...card, waiverRuleText: `  ${waiverRuleText}  ` };
@@ -27,7 +38,7 @@ describe('annual fee policy and headline', () => {
       const legacy = { ...card, annualFeeCents, waiverRuleText };
       expect(resolveAnnualFeePolicy(legacy)).toBe('waivable');
       const tracked = { ...legacy, waiverManualProgress: progress };
-      expect(cardAnnualFeeHeadline(tracked)).toMatchObject({ status: 'action_needed', gap: 2 });
+      expect(cardAnnualFeeHeadline(tracked, today)).toMatchObject({ status: 'action_needed', gap: 2 });
       expect(ids({ ...EMPTY_LEDGER, cards: [tracked] })).toEqual(['waiver:test']);
     }
   });
@@ -62,14 +73,14 @@ describe('annual fee policy and headline', () => {
   it('uses the explicit policy over legacy wording and keeps the task consistent with the numeric gap', () => {
     const waivable: Card = { ...card, waiverRuleText: '消费满 6 笔免年费', annualFeePolicy: 'waivable', waiverManualProgress: progress };
     expect(resolveAnnualFeePolicy(waivable)).toBe('waivable');
-    expect(cardAnnualFeeHeadline(waivable).badge).toBe('还差 2 笔免年费');
+    expect(cardAnnualFeeHeadline(waivable, today).badge).toBe('还差 2 笔免年费');
     const priced = { ...waivable, annualFeeCents: 58000 };
-    expect(cardAnnualFeeHeadline(priced)).toMatchObject({ status: 'action_needed', badge: '还差 2 笔免 ¥580', gap: 2 });
+    expect(cardAnnualFeeHeadline(priced, today)).toMatchObject({ status: 'action_needed', badge: '还差 2 笔免 ¥580', gap: 2 });
     const [task] = generateTasks({ ...EMPTY_LEDGER, cards: [priced] }, today);
     expect(task).toMatchObject({ id: 'waiver:test', reason: expect.stringContaining('还差 2 笔免 ¥580') });
     for (const completed of [6, 7]) {
       const done = { ...priced, waiverManualProgress: { ...progress, completed } };
-      expect(cardAnnualFeeHeadline(done)).toMatchObject({ status: 'waived', badge: '已刷满免年费 ✓', gap: 0 });
+      expect(cardAnnualFeeHeadline(done, today)).toMatchObject({ status: 'waived', badge: '已刷满免年费 ✓', gap: 0 });
       expect(ids({ ...EMPTY_LEDGER, cards: [done] })).toEqual([]);
     }
   });
@@ -77,7 +88,7 @@ describe('annual fee policy and headline', () => {
   it('keeps amount-based progress in yuan and the fee in cents', () => {
     const amount = { ...card, waiverRuleText: '年消费满 100 元', annualFeeCents: 58050,
       waiverManualProgress: { ...progress, target: 100, completed: 98.8 } };
-    expect(cardAnnualFeeHeadline(amount)).toMatchObject({ gap: 1.2, badge: '还差 1.2 元免 ¥580.50',
+    expect(cardAnnualFeeHeadline(amount, today)).toMatchObject({ gap: 1.2, badge: '还差 1.2 元免 ¥580.50',
       detail: expect.stringContaining('98.8 元 / 100 元') });
   });
 

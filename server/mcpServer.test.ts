@@ -10,7 +10,7 @@ import { LedgerService } from './ledgerService';
 import { handleMcpMessage } from './mcpServer';
 import { SqliteStore } from './sqliteStore';
 
-const card = { ...DEMO_DATA.cards[0], last4: '9876', billingDay: 10, dueDay: undefined };
+const card = { ...DEMO_DATA.cards[0], cardName: '自定义别名尾号9876', last4: '9876', billingDay: 10, dueDay: undefined };
 const merchant = '虚构商户甲（不应出现在画像中）';
 const today = '2026-12-28';
 const query = { mode: 'demo', today };
@@ -94,19 +94,19 @@ it('handles line-delimited stdio, recovers from malformed JSON and uses LEDGER_S
 
 it('returns scoped decisions, both countdowns and all three fee streams with data quality over HTTP', async () => {
   const brief = await success('get_today', query);
-  const deepLink = `${base}/#/cards?tab=statements&month=2026-11&statement=bill`;
+  const deepLink = `${base}/#/cards?tab=statements&month=2026-11&statement=bill&mode=demo&revision=1`;
   expect(brief.text).toContain(deepLink);
   expect(brief.data).toMatchObject({ mode: 'demo', revision: 1, asOf: today, primary: { kind: 'formal', deepLink } });
   expect(brief.data).not.toHaveProperty('facts');
   const repayment = await success('get_repayment_overview', query);
   expect(repayment.data).toMatchObject({ asOf: today, knownRemainingCents: 50000, projectedRemainingCents: 8500,
-    cards: [{ cardId: card.id, openStatements: [{ statementId: 'bill', daysLeft: 3 }],
+    cards: [{ cardId: card.id, ref: 'C01', openStatements: [{ statementId: 'bill', daysLeft: 3 }],
       projectedStatement: { period: '2026-12', dueDate: '2026-12-30' }, projectedDaysLeft: 2 }] });
   const fees = await success('get_fee_findings', query);
   expect(fees.data).toMatchObject({ asOf: today, revision: 1, recoverableAnnualFees: [{ amountCents: 8000 }],
     recurringInterestRisks: [{ interestCount: 2 }], suspectedMiscFees: [{ amountCents: 200 }],
     dataQuality: [{ code: 'MISSING_BILLING_SCHEDULE' }] });
-  for (const hidden of [card.last4, merchant]) expect(JSON.stringify([brief, repayment, fees])).not.toContain(hidden);
+  for (const hidden of [card.last4, card.cardName, card.bankName, merchant]) expect(JSON.stringify([brief, repayment, fees])).not.toContain(hidden);
   expect((await success('get_today', {})).data).toMatchObject({ mode: 'personal', revision: 0, primary: { kind: 'empty' } });
 });
 
@@ -132,6 +132,12 @@ it('previews formal and projected repayments without changing the revision or do
   const projected = await success('preview_repayment', { mode: 'demo', cardId: card.id, amountCents: 8500,
     paidDate: today, period: '2026-12', dueDate: '2026-12-31' });
   expect(projected.data).toMatchObject({ preview: { dueDate: '2026-12-31', remainingCents: 0, isPartial: false } });
+  for (const result of [plan, projected]) {
+    expect(result.data.deepLink).toContain(`&mode=demo&revision=${before.revision}`);
+    expect(result.data.preview).not.toHaveProperty('input');
+    expect(result.data.preview).not.toHaveProperty('source');
+    expect(result.data.preview).not.toHaveProperty('revision');
+  }
   expect(requests.slice(start)).toEqual(Array(2).fill('POST /api/v2/demo/repayments/preview'));
   expect(store.readState('demo')).toEqual(before);
 });

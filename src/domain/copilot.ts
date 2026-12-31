@@ -20,6 +20,7 @@ import { DEFAULT_WORK_BOOK_ID, listWorkBooks, setWorkAdvance } from './workLedge
 
 export interface AiEngineConfig {
   provider: 'local' | 'gemini' | 'ollama';
+  bookingProvider?: 'local' | 'gemini' | 'ollama';
   geminiApiKey?: string;
   geminiModel?: string;
   ollamaUrl?: string;
@@ -29,7 +30,8 @@ export interface AiEngineConfig {
 
 export const AI_CONFIG_KEY = 'spendlens.ai.config';
 const defaults = {
-  provider: 'local', geminiModel: DEFAULT_GEMINI_MODEL, ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'qwen2.5:7b', allowDataBrief: true,
+  provider: 'local', bookingProvider: 'local', geminiModel: DEFAULT_GEMINI_MODEL,
+  ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'qwen2.5:7b', allowDataBrief: true,
 } satisfies AiEngineConfig;
 
 export function readAiConfig(): AiEngineConfig {
@@ -39,6 +41,7 @@ export function readAiConfig(): AiEngineConfig {
     const parsed = JSON.parse(raw) as Partial<AiEngineConfig>;
     return {
       provider: parsed.provider === 'gemini' || parsed.provider === 'ollama' ? parsed.provider : 'local',
+      bookingProvider: parsed.bookingProvider === 'gemini' || parsed.bookingProvider === 'ollama' ? parsed.bookingProvider : 'local',
       geminiApiKey: parsed.geminiApiKey ?? '',
       geminiModel: parsed.geminiModel || defaults.geminiModel,
       ollamaUrl: parsed.ollamaUrl || defaults.ollamaUrl,
@@ -85,18 +88,25 @@ interface AdvisorInput {
 
 type Message = { role: 'user' | 'assistant'; content: string };
 
-async function requestOllama(config: AiEngineConfig, messages: Message[], system: string): Promise<string> {
-  const base = (config.ollamaUrl || defaults.ollamaUrl).replace(/\/$/, '');
-  const res = await fetch(`${base}/api/chat`, {
-    method: 'POST', signal: AbortSignal.timeout(30000), headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: config.ollamaModel || defaults.ollamaModel, stream: false, options: { temperature: 0.1 },
-      messages: [{ role: 'system', content: system }, ...messages],
-    }),
+export function ollamaOrigin(value = defaults.ollamaUrl) {
+  const base = value.trim();
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?\/?$/i.test(base)) {
+    throw new Error('Ollama 仅允许本机回环地址 127.0.0.1、localhost 或 [::1]');
+  }
+  return new URL(base).origin;
+}
+
+type OllamaRequest = { messages: Array<Message | { role: 'system'; content: string }> } | { prompt: string; format: 'json' };
+
+async function requestOllama(config: AiEngineConfig, request: OllamaRequest): Promise<string> {
+  const endpoint = 'messages' in request ? 'chat' : 'generate';
+  const res = await fetch(`${ollamaOrigin(config.ollamaUrl)}/api/${endpoint}`, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000), headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: config.ollamaModel || defaults.ollamaModel, stream: false, options: { temperature: 0.1 }, ...request }),
   });
   if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
   const json = await res.json();
-  return json?.message?.content ?? '';
+  return ('messages' in request ? json?.message?.content : json?.response) ?? '';
 }
 
 // Previous replies contain display names restored on this device. Re-encode
@@ -174,7 +184,7 @@ export async function askFinancialAdvisor(input: AdvisorInput): Promise<AdvisorR
   ].join('\n');
   try {
     const text = config.provider === 'gemini'
-      ? await callGemini(config, messages, system) : await requestOllama(config, messages, system);
+      ? await callGemini(config, messages, system) : await requestOllama(config, { messages: [{ role: 'system', content: system }, ...messages] });
     if (!text.trim()) throw new Error('顾问未返回回答');
     return { ...fallback, answer: restoreAdvisorRefs(text.trim(), context.cardRefMap, data), source: config.provider };
   } catch (error) {
@@ -381,53 +391,67 @@ export function parseLocalCopilot(input: string, data: LedgerData, today: string
   };
 }
 
-/**
- * Privacy-preserving cloud/local LLM parser:
- * ONLY sends the user's single instruction + enum labels (NEVER balances, assets, or transaction history).
- */
+// Only intent vocabulary crosses the boundary. Names, amounts, merchant keywords and
+// unknown free text stay local; a returned token is resolved against this request only.
+function bookingInstruction(input: string, data: LedgerData) {
+  const books = listWorkBooks(data).map((book, index) => ({ book, ref: `book-${index + 1}` }));
+  const keyword = extractKeyword(input);
+  const aliases = new Map<string, string>();
+  if (keyword) aliases.set(keyword, 'keyword-1');
+  for (const { book, ref } of books) {
+    aliases.set(book.name, ref);
+    aliases.set(book.id, ref);
+  }
+  for (const card of data.cards) aliases.set(card.cardName, '信用卡');
+  for (const bank of data.bankAccounts ?? []) aliases.set(bank.alias, '银行账户');
+  const names = [...aliases.keys()].filter(Boolean).sort((a, b) => b.length - a.length);
+  const vocabulary = /所有|全部|以后|凡是|把|将|都|的|算在|算到|归到|归为|划入|划到|转入|转出|计入|标记为|设为|改为|算作|头上|名下|老婆|妻子|老公|孩子|儿子|女儿|爸妈|父母|本人|配偶|长辈|家庭|应酬|爱车|汽车|餐饮|出行交通|购物|住宿旅行|订阅数码|医疗教育|家庭人情|其他|长期|固定|订阅|偶发|刚需|消费|支付|还款|转账|收入|工资|报销|垫付|收到|花了|今天|今年|本月|多少|查询|[？?，。；]/y;
+  let instruction = '';
+  for (let i = 0; i < input.length;) {
+    const name = names.find(value => input.startsWith(value, i));
+    if (name) { instruction += aliases.get(name); i += name.length; continue; }
+    vocabulary.lastIndex = i;
+    const token = vocabulary.exec(input)?.[0];
+    if (token) { instruction += token; i += token.length; continue; }
+    if (!instruction.endsWith('【已隐藏】')) instruction += '【已隐藏】';
+    i++;
+  }
+  return { books, keyword, instruction };
+}
+
 export async function parseCopilotCommand(
   input: string,
   data: LedgerData,
   today: string,
   config: AiEngineConfig,
 ): Promise<CopilotPlan> {
-  if (config.allowDataBrief === false || config.provider === 'local' || (config.provider === 'gemini' && !config.geminiApiKey?.trim())) {
+  const provider = config.bookingProvider ?? 'local';
+  if (config.allowDataBrief === false || provider === 'local' || (provider === 'gemini' && !config.geminiApiKey?.trim())) {
     return parseLocalCopilot(input, data, today);
   }
-  const books = listWorkBooks(data).map(b => ({ id: b.id, name: b.name }));
+  const { books, keyword, instruction } = bookingInstruction(input, data);
   const prompt = [
     '你是个人本地财务软件的意图解析器。请严格只输出一个 JSON 对象，不要输出任何额外文字或 markdown 代码块。',
     '可用枚举：',
     `- category: ${CATEGORIES.join(', ')}`,
     `- beneficiary: ${Object.entries(BENEFICIARY_LABELS).map(([k, v]) => `${k}(${v})`).join(', ')}`,
     `- spendingNature: ${Object.entries(NATURE_LABELS).map(([k, v]) => `${k}(${v})`).join(', ')}`,
-    `- workBooks: ${books.map(b => `${b.id}(${b.name})`).join(', ')}`,
+    `- workBooks: ${books.map(b => b.ref).join(', ')}`,
+    '商户关键词使用代号 keyword-1，原样返回代号，不推测隐藏内容。',
     '输出 Schema（4 选 1）：',
     '1) 教导规则/批量归类: {"kind":"learn_rule","pattern":"关键词","category?":"...","beneficiary?":"...","spendingNature?":"...","subjectId?":"car"}',
-    '2) 划入单位账本: {"kind":"work_transfer","pattern":"关键词","workBookId":"work-a"}',
+    '2) 划入单位账本: {"kind":"work_transfer","pattern":"keyword-1","workBookId":"book-1"}',
     '3) 查账提问: {"kind":"query"}',
     '4) 记账/转账/还款: {"kind":"booking"}',
-    `用户指令：${input}`,
+    `脱敏指令：${instruction}`,
   ].join('\n');
 
   try {
-    let text = '';
-    if (config.provider === 'gemini' && config.geminiApiKey) {
-      text = await callGemini(config, [{ role: 'user', content: prompt }]);
-    } else if (config.provider === 'ollama') {
-      const base = (config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/$/, '');
-      const res = await fetch(`${base}/api/generate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: config.ollamaModel || 'qwen2.5:7b', prompt, stream: false, format: 'json' }),
-      });
-      if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
-      const json = await res.json();
-      text = json?.response ?? '';
-    }
+    const text = provider === 'gemini' ? await callGemini(config, [{ role: 'user', content: prompt }])
+      : await requestOllama(config, { prompt, format: 'json' });
     const parsed = JSON.parse(text.trim());
-    if (parsed?.kind === 'learn_rule' && typeof parsed.pattern === 'string' && parsed.pattern.trim()) {
-      const pattern = parsed.pattern.trim();
+    const pattern = parsed?.pattern === 'keyword-1' || parsed?.pattern === keyword ? keyword : '';
+    if (parsed?.kind === 'learn_rule' && pattern) {
       const matchedIds = matchTransactionsByKeyword(data, pattern);
       const category = CATEGORIES.includes(parsed.category) ? (parsed.category as Category) : undefined;
       const beneficiary = Object.prototype.hasOwnProperty.call(BENEFICIARY_LABELS, parsed.beneficiary)
@@ -436,7 +460,7 @@ export async function parseCopilotCommand(
       const spendingNature = Object.prototype.hasOwnProperty.call(NATURE_LABELS, parsed.spendingNature)
         ? (parsed.spendingNature as SpendingNature)
         : undefined;
-      const subjectId = typeof parsed.subjectId === 'string' ? parsed.subjectId : undefined;
+      const subjectId = parsed.subjectId === 'car' ? 'car' : undefined;
       const parts: string[] = [];
       if (category) parts.push(`分类「${category}」`);
       if (beneficiary) parts.push(`人物「${BENEFICIARY_LABELS[beneficiary]}」`);
@@ -444,7 +468,7 @@ export async function parseCopilotCommand(
       if (subjectId) parts.push(`主体「${physicalSubjects(data).find(s => s.id === subjectId)?.name ?? subjectId}」`);
       return {
         kind: 'learn_rule',
-        source: config.provider,
+        source: provider,
         pattern,
         category,
         beneficiary,
@@ -454,13 +478,13 @@ export async function parseCopilotCommand(
         summary: `AI 解析：新增关键词规则「${pattern}」→ ${parts.join(' + ')}，并回溯更新历史 ${matchedIds.length} 笔流水`,
       };
     }
-    if (parsed?.kind === 'work_transfer' && typeof parsed.pattern === 'string' && parsed.pattern.trim()) {
-      const pattern = parsed.pattern.trim();
-      const book = listWorkBooks(data).find(b => b.id === parsed.workBookId) ?? listWorkBooks(data)[0];
+    if (parsed?.kind === 'work_transfer' && pattern) {
+      const book = books.find(b => b.ref === parsed.workBookId)?.book;
+      if (!book) return parseLocalCopilot(input, data, today);
       const matchedIds = matchTransactionsByKeyword(data, pattern);
       return {
         kind: 'work_transfer',
-        source: config.provider,
+        source: provider,
         pattern,
         workBookId: book.id,
         workBookName: book.name,
@@ -469,9 +493,10 @@ export async function parseCopilotCommand(
       };
     }
     if (parsed?.kind === 'query') {
-      return { ...parseLocalCopilot(`${input}？`, data, today), source: config.provider };
+      return { ...parseLocalCopilot(`${input}？`, data, today), source: provider };
     }
-    return { kind: 'booking', source: config.provider, drafts: parseSpokenEntries(input, data, today) };
+    if (parsed?.kind !== 'booking') return parseLocalCopilot(input, data, today);
+    return { kind: 'booking', source: provider, drafts: parseSpokenEntries(input, data, today) };
   } catch {
     return parseLocalCopilot(input, data, today);
   }

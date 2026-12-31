@@ -66,7 +66,7 @@ describe('full financial profile', () => {
         creditLimit: formatCents(card.creditLimitCents), billingDay: card.billingDay, dueDay: card.dueDay,
         formalRemaining: formatCents(bill.knownRemainingCents), formalDueDate: bill.formalNearestDueDate ?? null,
         projectedRemaining: formatCents(bill.projectedStatement?.balanceCents ?? 0), projectedDueDate: bill.projectedStatement?.dueDate ?? null,
-        waiver: cardAnnualFeeHeadline(card).badge, annualNet: formatCents(value.netCents), potentialValue: formatCents(value.potentialCents),
+        waiver: cardAnnualFeeHeadline(card, today).badge, annualNet: formatCents(value.netCents), potentialValue: formatCents(value.potentialCents),
       });
       expect(!!profile.cards[i].cashback).toBe(!!card.rewardPlan);
     });

@@ -159,7 +159,7 @@ function CardGrid({ facts, onPaid }: { facts: FinancialFacts; onPaid: (id: strin
   const [expanded, setExpanded] = useState(false);
   const { cards } = facts.repayment;
   const active = cards.filter(row => row.totalDueCents > 0 || row.settledStatements[0]?.statement.coverageStatus === 'missing'
-    || cardAnnualFeeHeadline(row.card).status === 'action_needed');
+    || cardAnnualFeeHeadline(row.card, facts.asOf).status === 'action_needed');
   const quiet = cards.length - active.length;
   return <section aria-label="信用卡全景" className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-2">

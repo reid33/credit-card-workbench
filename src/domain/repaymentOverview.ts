@@ -1,5 +1,5 @@
-import { addTransfer, checkCents, hasUnpairedPayment, validDate, validateBankDocuments } from './accounts';
-import { calculateStatementPaymentStatus, calculateStatementRemaining, daysUntil } from './calculations';
+import { addTransfer, checkCents, validDate, validateBankDocuments, validatePayment, type PaymentOptions } from './accounts';
+import { calculateStatementPaymentStatus, calculateStatementRemaining, daysUntil, withRepaymentsAsOf } from './calculations';
 import { withJournal } from './journal';
 import { parseMoneyToCents, sumCents } from './money';
 import type { Card, LedgerData, RepaymentRecord, Statement, StatementPaymentStatus, Transaction } from './types';
@@ -11,6 +11,7 @@ export interface ProjectedStatement {
   balanceCents: number;
   dueDate: string;
   transactionCount: number;
+  deductedRepaymentCents?: number;
 }
 
 export interface StatementOverview {
@@ -108,9 +109,11 @@ function projectCycle(card: Card, today: string, transactions: Transaction[], st
   if (!documented) {
     const matches = statementTransactions(transactions, card, cycle.period, today);
     // Imported repayment lines affect the estimate only. RepaymentRecords belong to specific formal bills.
-    const balanceCents = Math.max(0, sumCents(matches.map(tx => tx.type === 'repayment' ? -tx.amountCents : spendChange(tx))));
+    const deductedRepaymentCents = sumCents(matches.filter(tx => tx.type === 'repayment').map(tx => tx.amountCents));
+    const balanceCents = Math.max(0, sumCents(matches.map(spendChange)) - deductedRepaymentCents);
     if (balanceCents > 0) {
-      projectedStatement = { ...cycle, balanceCents, dueDate: projectedDueDate(card, cycle.endDate), transactionCount: matches.length };
+      projectedStatement = { ...cycle, balanceCents, dueDate: projectedDueDate(card, cycle.endDate), transactionCount: matches.length,
+        ...(deductedRepaymentCents && { deductedRepaymentCents }) };
     }
   }
   return { projectedStatement, unbilledSpendCents };
@@ -153,7 +156,8 @@ function compareCards(a: RepaymentCard, b: RepaymentCard) {
 
 export function buildRepaymentOverview(data: LedgerData, today: string) {
   if (!validDate(today)) throw new Error('请检查还款概览日期');
-  const paymentsByStatement = groupBy(data.repayments, row => row.statementId);
+  const occurred = withRepaymentsAsOf(data, today).repayments;
+  const paymentsByStatement = groupBy(occurred, row => row.statementId);
   const statements = data.statements.map(statement => {
     const payments = paymentsByStatement.get(statement.id) ?? [];
     const remainingCents = calculateStatementRemaining(statement, payments);
@@ -200,8 +204,8 @@ export function buildRepaymentOverview(data: LedgerData, today: string) {
     cards, knownRemainingCents, projectedRemainingCents,
     totalDueCents: knownRemainingCents + projectedRemainingCents,
     unbilledSpendCents: sumCents(cards.map(row => row.unbilledSpendCents)),
-    declaredPaidCents: sumCents(data.repayments.filter(p => p.evidenceType === 'user_declared').map(p => p.amountCents)),
-    confirmedPaidCents: sumCents(data.repayments.filter(p => p.evidenceType === 'bank_confirmed').map(p => p.amountCents)),
+    declaredPaidCents: sumCents(occurred.filter(p => p.evidenceType === 'user_declared').map(p => p.amountCents)),
+    confirmedPaidCents: sumCents(occurred.filter(p => p.evidenceType === 'bank_confirmed').map(p => p.amountCents)),
     projectedCount: cards.filter(row => row.projectedStatement).length,
     urgentCount: cards.filter(row => row.urgency === 'critical' || row.urgency === 'soon').length,
   };
@@ -253,34 +257,12 @@ export function confirmProjectedStatement(data: LedgerData, input: ConfirmStatem
   return { ...data, statements: existing ? data.statements.map(row => row === existing ? statement : row) : [...data.statements, statement] };
 }
 
-interface PaymentOptions { amountCents?: number; bankAccountId?: string; note?: string }
-
-function validatePayment(data: LedgerData, statementId: string, paidDate: string, options: PaymentOptions) {
-  const statement = data.statements.find(row => row.id === statementId);
-  if (!statement || !data.cards.some(card => card.id === statement.cardId)) throw new Error('找不到对应的信用卡账单');
-  const remaining = calculateStatementRemaining(statement, data.repayments);
-  if (!remaining) throw new Error('该账单已还清，无需重复登记');
-  if (!validDate(paidDate)) throw new Error('请填写有效的还款日期');
-  if (statement.remainingAmountAsOfCents !== undefined && statement.balanceAsOf && paidDate <= statement.balanceAsOf) {
-    throw new Error('还款日期须晚于账单余额快照，避免重复扣减');
-  }
-  const amountCents = checkCents(options.amountCents ?? remaining, true);
-  if (amountCents > remaining) throw new Error('还款金额超过当前待还');
-  if (options.bankAccountId !== undefined) {
-    const bank = data.bankAccounts?.find(row => row.id === options.bankAccountId);
-    if (!bank) throw new Error('请选择有效的银行账户');
-    if (paidDate < bank.openingDate) throw new Error('还款日期早于开户日期');
-    if (hasUnpairedPayment(data, statementId, paidDate, amountCents)) throw new Error('存在同日同额的还款声明，请从账目稽核员补关联扣款');
-  }
-  return { statement, amountCents, remaining };
-}
-
 export function recordStatementPayment(data: LedgerData, statementId: string, paidDate: string, options: PaymentOptions): LedgerData {
   const { statement, amountCents } = validatePayment(data, statementId, paidDate, options);
   const note = options.note?.trim() ?? '';
   if (options.bankAccountId !== undefined) {
     return addTransfer(data, { id: crypto.randomUUID(), date: paidDate, fromAccountId: options.bankAccountId,
-      toAccountId: statement.cardId, kind: 'card_repayment', linkedStatementId: statementId, amountCents, note });
+      toAccountId: statement.cardId, kind: 'card_repayment', linkedStatementId: statementId, amountCents, note }, options.today);
   }
   const payment: RepaymentRecord = { paymentId: `payment-${crypto.randomUUID()}`, cardId: statement.cardId,
     statementId, paidDate, amountCents, evidenceType: 'user_declared', note };
@@ -300,6 +282,13 @@ export interface QuickPaymentInput extends PaymentOptions {
   dueDate?: string;
 }
 
+export function originalStatementBalance(bill: ProjectedStatement, balanceCents?: number) {
+  if (bill.deductedRepaymentCents && (balanceCents === undefined || balanceCents === bill.balanceCents)) {
+    throw new Error('预估净额已抵扣导入还款，请填写银行原始账单应还金额，不能按净额建档');
+  }
+  return balanceCents ?? bill.balanceCents;
+}
+
 // A corrected bank total is only accepted when documenting an estimate for the first time.
 // The candidate ledger stays local to the preview/commit operation; never persist it separately.
 export function prepareQuickRepayment(data: LedgerData, cardId: string, bill: StatementOverview | ProjectedStatement,
@@ -316,7 +305,7 @@ export function prepareQuickRepayment(data: LedgerData, cardId: string, bill: St
   const matches = (row: Statement) => row.cardId === cardId && row.statementPeriod === bill.period;
   const existing = data.statements.filter(matches);
   if (existing.length > 1 || existing.some(isDocumented)) throw new Error('该账期已建档，请核对正式账单');
-  const ledger = confirmProjectedStatement(data, { cardId, period: bill.period, newStatementId, balanceCents: input.balanceCents ?? bill.balanceCents,
+  const ledger = confirmProjectedStatement(data, { cardId, period: bill.period, newStatementId, balanceCents: originalStatementBalance(bill, input.balanceCents),
     dueDate: input.dueDate ?? bill.dueDate, note: '按账单周期与流水核对建档' });
   return { ledger, ...validatePayment(ledger, ledger.statements.find(matches)!.id, input.paidDate, input) };
 }

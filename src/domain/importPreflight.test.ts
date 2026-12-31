@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { documentNeedsReview, EMPTY_LEDGER, parseImportedRows, remapMerchant, rowsToTransactions, runImportPreflight, selectImportDocuments,
-  type Card, type ImportDocument, type LedgerData, type Statement, type Transaction } from './index';
+import { documentNeedsReview, EMPTY_LEDGER, getBatchRevocationDependencies, importImpact, importStatementSummary, parseImportedRows, parseImportSource,
+  remapMerchant, rowsToTransactions, runImportPreflight, selectImportDocuments,
+  type Card, type ImportDocument, type LedgerData, type RawImportedRow, type Statement, type Transaction } from './index';
 
 const today = '2026-03-15';
 const card: Card = {
@@ -23,6 +24,54 @@ function row(id: string, patch: Partial<Transaction> = {}): Transaction {
 const rows = (count: number, merchant = '书店', cardId = card.id) => Array.from({ length: count }, (_, i) =>
   row(`${cardId}-${merchant}-${i}`, { cardId, merchant, amountCents: 1000 + i }));
 const ledger = (patch: Partial<LedgerData> = {}): LedgerData => ({ ...EMPTY_LEDGER, cards: [card], ...patch });
+
+describe('import integrity', () => {
+  it('retains file line numbers and reasons without coercing invalid dates or foreign currency into CNY', () => {
+    const { settings } = EMPTY_LEDGER;
+    const raw: RawImportedRow[] = [
+      { 日期: '2024/2/29', 金额: '100/CNY', 商户: '书店' }, { 日期: '2026-02-30', 金额: '12' },
+      { 日期: '', 金额: '' }, { 日期: today, 金额: '100/USD' }, { 日期: today, 金额: '1.23/RMB', 商户: '茶馆' },
+    ];
+    expect(() => parseImportedRows([raw[1]], settings)).toThrow(/日历日期/);
+    expect(() => parseImportedRows([raw[3]], settings)).toThrow(/人民币/);
+    expect(() => parseImportedRows([{ 日期: today, 金额: '100', 币种: 'HKD' }], settings)).toThrow(/币种/);
+    const { rows: parsed, failures } = parseImportSource(raw, settings, '明细.csv', [], 'file', 6);
+    expect(parsed.map(item => item.parsed.amountCents)).toEqual([10000, 123]);
+    const transactions = rowsToTransactions(parsed.map(item => item.parsed), card.id, 'file', settings);
+    const report = runImportPreflight(ledger(), { transactions, failures }, today);
+    expect(report).toMatchObject({ okToCommit: false, summary: { totalRows: 4, newRows: 2, failedRows: 2 },
+      failures: [{ rowNumber: 7, reason: expect.stringContaining('日期') }, { rowNumber: 9, reason: expect.stringContaining('币种') }] });
+    expect(documentNeedsReview({ batchId: 'file', transactions }, report.issues)).toBe(true);
+    expect(runImportPreflight(ledger(), { transactions: [row('bad', { transactionDate: '2026-02-30' })] }, today).hasBlocking).toBe(true);
+  });
+
+  it('pauses a mail summary with an impossible date instead of substituting a calculated due day', () => {
+    const incoming = { ...importStatementSummary({ billingMonth: '2026-02', statementTotal: 58, dueDate: '2026-02-30' })!, cardId: card.id };
+    const result = runImportPreflight(ledger(), { transactions: [], statements: [incoming] }, today);
+    expect(result).toMatchObject({ okToCommit: false, issues: [{ code: 'INVALID_STATEMENT_DATE' }] });
+    expect(documentNeedsReview({ batchId: 'mail', statement: incoming, transactions: [] }, result.issues)).toBe(true);
+  });
+
+  it('flags only the changed due date, including conflicts within a new batch', () => {
+    const old = { ...summary, balanceCents: statement.statementBalanceCents, dueDate: statement.dueDate };
+    const next = { ...old, dueDate: '2026-04-05' };
+    const { issues } = runImportPreflight(ledger({ statements: [statement] }), { transactions: [], statements: [next] }, today);
+    expect(issues).toMatchObject([{ code: 'STATEMENT_DUE_DATE_DIFF', previousDueDate: old.dueDate, dueDate: next.dueDate }]);
+    expect(documentNeedsReview({ batchId: 'mail', statement: next, transactions: [] }, issues)).toBe(true);
+    expect(documentNeedsReview({ batchId: 'mail', statement: old, transactions: [] }, issues)).toBe(false);
+    expect(runImportPreflight(ledger(), { transactions: [], statements: [old, next] }, today).issues[0].withinBatch).toBe(true);
+  });
+
+  it('blocks transaction-only undo if the batch added a card or changed a formal statement', () => {
+    const before = ledger({ statements: [statement] });
+    const after = ledger({ cards: [card, auto], statements: [{ ...statement, dueDate: '2026-04-09' }] });
+    const impact = importImpact(before, after);
+    const batch = { id: 'batch', sourceName: '邮箱', impact, transactionIds: [], createdAt: today, fingerprint: '', status: 'active' as const };
+    const result = getBatchRevocationDependencies({ ...after, importBatches: [batch] }, batch.id);
+    expect(result.canRevoke).toBe(false);
+    expect(result.rollbackBlocker).toMatch(/新增 1 张卡片.*覆盖 1 份正式账单/);
+  });
+});
 
 describe('batch merchant column preflight', () => {
   it('blocks four unnamed purchases even after 200 good historical rows', () => {

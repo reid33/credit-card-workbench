@@ -1,4 +1,5 @@
 import { isOverReviewThreshold } from './calculations';
+import { validDate } from './businessDate';
 import { classifyExpense } from './categoryLearner';
 import { parseMoneyToCents } from './money';
 import type { AppSettings, Category, CategoryConfidence, CategoryRule, SpendingProfile, Transaction, TransactionType } from './types';
@@ -37,11 +38,12 @@ function normalizeDate(value: string): string {
     }
   }
   const text = raw.replace(/[/.年]/g, '-').replace(/月/g, '-').replace(/日/g, '');
-  const match = text.match(/(\d{4})-(\d{1,2})(?:-(\d{1,2}))?/);
-  if (match) return `${match[1]}-${match[2].padStart(2, '0')}-${(match[3] ?? '01').padStart(2, '0')}`;
-  const compact = raw.match(/^(20\d{2})(\d{2})(\d{2})/);
-  if (compact) return `${compact[1]}-${compact[2]}-${compact[3]}`;
-  throw new Error(`无法识别日期：${value}`);
+  const match = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?=$|[T\s])/)
+    ?? raw.match(/^(20\d{2})(\d{2})(\d{2})(?=$|[T\s]|\d{6}$)/);
+  if (!match) throw new Error('无法识别交易日期');
+  const date = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  if (!validDate(date)) throw new Error('交易日期不是有效日历日期');
+  return date;
 }
 
 function linkText(value: string): { text: string; url?: string } {
@@ -49,13 +51,37 @@ function linkText(value: string): { text: string; url?: string } {
   return match ? { text: match[1], url: match[2] } : { text: value };
 }
 
-export function parseImportedRows(rows: RawImportedRow[], settings: AppSettings, source = 'paste', rules: CategoryRule[] = []): ParsedImportRow[] {
+export interface ImportRowFailure {
+  batchId: string;
+  source: string;
+  rowNumber: number;
+  reason: string;
+}
+
+function readAmount(row: RawImportedRow) {
+  const currency = readValue(row, ['币种', '交易币种', '入账币种', 'currency']);
+  const cents = readValue(row, ['amountCents']);
+  const raw = cents || readValue(row, ['金额', '金额(元)', '金额（元）', '交易金额', '记账金额', '结算金额', '入账金额', '人民币金额', '交易金额/币种', '入账金额/币种', 'amount']);
+  const value = raw.replace(/^(?:CNY|RMB|人民币|[¥￥])\s*/i, '').replace(/\s*\/?\s*(?:CNY|RMB|人民币|元)$/i, '');
+  if ((currency && !/^(?:CNY|RMB|人民币|元|[¥￥])$/i.test(currency)) || /[a-z/$€£]/i.test(value)) {
+    throw new Error('无法确认人民币币种，请使用人民币入账金额');
+  }
+  if (!/^(?:-?\d+|-?\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$|^\(\d+(?:\.\d{1,2})?\)$/.test(value)) throw new Error('金额格式无效');
+  const amount = cents ? Number(value) : parseMoneyToCents(value);
+  if (!Number.isSafeInteger(amount) || !amount) throw new Error('金额须为非零且在安全范围内的整数分');
+  return Math.abs(amount);
+}
+
+/** Parse one source at a time so “同上” never crosses files and row numbers survive skipped blanks. */
+export function parseImportSource(rows: RawImportedRow[], _settings: AppSettings, source = 'paste', rules: CategoryRule[] = [],
+  batchId = source, firstRow = 1) {
   let previousPeriod = '';
   let previousSource = '';
-  return rows.filter((row) => Object.values(row).some(Boolean)).map((row) => {
+  function parseRow(row: RawImportedRow): ParsedImportRow {
     const date = normalizeDate(readValue(row, ['交易日期', '交易时间', '交易日', '记账日期', '记账日', '入账日期', '付款时间', '日期', 'date', 'Transaction Date']));
-    const periodValue = readValue(row, ['账期', '账单周期', 'statementPeriod']) || previousPeriod;
-    const sourceValue = readValue(row, ['来源', '支付方式', '收/付款方式', '账户', 'source']) || previousSource;
+    const amountCents = readAmount(row);
+    const periodValue = readValue(row, ['账期', '账单周期', 'statementPeriod']);
+    const sourceValue = readValue(row, ['来源', '支付方式', '收/付款方式', '账户', 'source']);
     if (periodValue === '同上') {
       if (!previousPeriod) throw new Error('第一条数据不能使用“同上”账期');
     } else previousPeriod = periodValue || date.slice(0, 7);
@@ -82,31 +108,42 @@ export function parseImportedRows(rows: RawImportedRow[], settings: AppSettings,
         : /年费/.test(rawType) ? 'annual_fee'
         : /利息/.test(rawType) ? 'interest'
         : 'expense');
-    const amountText = readValue(row, ['金额', '金额(元)', '金额（元）', '交易金额', '记账金额', '结算金额', '入账金额', '人民币金额', '交易金额/币种', '入账金额/币种', 'amount', 'amountCents'])
-      .replace(/[¥￥,\s]/g, '')
-      .replace(/\/(?:RMB|CNY|USD|HKD|EUR).*$/i, '');
-    const amountCents = /cents?$/i.test(Object.keys(row).find((key) => key.toLowerCase().includes('amount')) ?? '')
-      ? Number(amountText)
-      : parseMoneyToCents(amountText);
     const rawCategory = readValue(row, ['分类', '交易分类', '类别', 'category']);
     const provided = categoryValues.includes(rawCategory as Category) ? rawCategory as Category : '其他';
     const merchant = merchantLink.text || '未命名商户';
     const decision = type === 'expense' ? classifyExpense(merchant, rules, provided) : undefined;
     return {
       transactionDate: date,
-      statementPeriod: (periodValue === '同上' ? previousPeriod : periodValue || date.slice(0, 7)).slice(0, 7),
+      statementPeriod: previousPeriod.slice(0, 7),
       merchant,
-      amountCents: Math.abs(amountCents),
+      amountCents,
       type,
       category: decision?.category ?? provided,
       categoryConfidence: decision?.categoryConfidence,
       spendingNature: decision?.spendingNature,
       beneficiary: decision?.beneficiary,
       ...(decision?.subjectId && { subjectId: decision.subjectId, carCategory: decision.carCategory }),
-      source: sourceValue === '同上' ? previousSource : sourceValue,
+      source: previousSource,
       sourceUrl: merchantLink.url,
     };
+  }
+  const parsedRows: Array<{ raw: RawImportedRow; parsed: ParsedImportRow; batchId: string }> = [];
+  const failures: ImportRowFailure[] = [];
+  rows.forEach((raw, index) => {
+    if (!Object.values(raw).some(value => String(value ?? '').trim())) return;
+    try { parsedRows.push({ raw, parsed: parseRow(raw), batchId }); }
+    catch (error) {
+      failures.push({ batchId, source, rowNumber: firstRow + index, reason: error instanceof Error ? error.message : '解析失败' });
+    }
   });
+  return { rows: parsedRows, failures };
+}
+
+export function parseImportedRows(rows: RawImportedRow[], settings: AppSettings, source = 'paste', rules: CategoryRule[] = []): ParsedImportRow[] {
+  const result = parseImportSource(rows, settings, source, rules);
+  const [failure] = result.failures;
+  if (failure) throw new Error(`第 ${failure.rowNumber} 行：${failure.reason}`);
+  return result.rows.map(row => row.parsed);
 }
 
 export function importedReviewStatus(row: Pick<ParsedImportRow, 'type' | 'amountCents'>, settings: AppSettings): Transaction['reviewStatus'] {

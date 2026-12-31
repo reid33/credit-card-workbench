@@ -1,4 +1,5 @@
 import { personalExpenses } from './analytics';
+import { shanghaiToday, validDate } from './businessDate';
 import { calculateStatementRemaining } from './calculations';
 import { withJournal } from './journal';
 import { sumCents } from './money';
@@ -8,10 +9,7 @@ import {
   type AccountTransfer, type BankAccount, type IncomeRecord, type LedgerData, type RepaymentRecord,
 } from './types';
 
-export function validDate(date: string) {
-  return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date))
-    && new Date(date).toISOString().slice(0, 10) === date;
-}
+export { validDate };
 
 export function checkCents(amount: number, positive = false) {
   if (!Number.isSafeInteger(amount) || (positive && amount <= 0)) throw new Error('请检查金额：须为有效整数分，发生额须大于零');
@@ -175,7 +173,33 @@ export function addIncome(data: LedgerData, row: IncomeRecord, expenseKey?: stri
   return withJournal(next);
 }
 
-export function addTransfer(data: LedgerData, transfer: AccountTransfer): LedgerData {
+export interface PaymentOptions { amountCents?: number; bankAccountId?: string; note?: string; today?: string }
+
+export function validatePaymentDate(paidDate: string, today = shanghaiToday()) {
+  if (!validDate(today) || !validDate(paidDate) || paidDate > today) throw new Error('请检查还款日期，不能晚于今天');
+}
+
+export function validatePayment(data: LedgerData, statementId: string, paidDate: string, options: PaymentOptions, reservedCents = 0) {
+  validatePaymentDate(paidDate, options.today);
+  const statement = data.statements.find(row => row.id === statementId);
+  if (!statement || !data.cards.some(card => card.id === statement.cardId)) throw new Error('找不到对应的信用卡账单');
+  const remaining = calculateStatementRemaining(statement, data.repayments);
+  if (!remaining) throw new Error('该账单已还清，无需重复登记');
+  if (statement.remainingAmountAsOfCents !== undefined && statement.balanceAsOf && paidDate <= statement.balanceAsOf) {
+    throw new Error('还款日期须晚于账单余额快照，避免重复扣减');
+  }
+  const amountCents = checkCents(options.amountCents ?? remaining, true);
+  if (amountCents > remaining - reservedCents) throw new Error(reservedCents ? '累计还款超过待还' : '还款金额超过当前待还');
+  if (options.bankAccountId !== undefined) {
+    const bank = data.bankAccounts?.find(row => row.id === options.bankAccountId);
+    if (!bank) throw new Error('请选择有效的银行账户');
+    if (paidDate < bank.openingDate) throw new Error('还款日期早于开户日期');
+    if (hasUnpairedPayment(data, statementId, paidDate, amountCents)) throw new Error('存在同日同额的还款声明，请从账目稽核员补关联扣款');
+  }
+  return { statement, amountCents, remaining };
+}
+
+export function addTransfer(data: LedgerData, transfer: AccountTransfer, today = shanghaiToday()): LedgerData {
   let repayments = data.repayments;
   let row = transfer;
   if (row.kind === 'card_repayment') {
@@ -183,12 +207,9 @@ export function addTransfer(data: LedgerData, transfer: AccountTransfer): Ledger
     if (!statement || statement.cardId !== row.toAccountId) throw new Error('请选择对应信用卡账单');
     // Link an existing declaration without paying it a second time. New
     // payments must affect the outstanding debt by exactly the amount paid.
-    if (!row.linkedPaymentId) {
-      if (hasUnpairedPayment(data, statement.id, row.date, row.amountCents)) throw new Error('存在同日同额的还款声明，请从账目稽核员补关联扣款');
-      if (statement.remainingAmountAsOfCents !== undefined && statement.balanceAsOf && row.date <= statement.balanceAsOf) {
-        throw new Error('还款日期须晚于账单余额快照，避免重复扣减');
-      }
-      if (row.amountCents > calculateStatementRemaining(statement, repayments)) throw new Error('还款金额超过当前待还');
+    if (row.linkedPaymentId) validatePaymentDate(row.date, today);
+    else {
+      validatePayment(data, statement.id, row.date, { amountCents: row.amountCents, bankAccountId: row.fromAccountId, today });
       const paymentId = `payment:${row.id}`;
       if (repayments.some(item => item.paymentId === paymentId)) throw new Error('还款编号重复');
       repayments = [...repayments, { paymentId, statementId: statement.id, cardId: statement.cardId, amountCents: row.amountCents,

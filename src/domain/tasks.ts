@@ -1,6 +1,7 @@
 import { reconcileAccount, validDate } from './accounts';
 import { benefitStatus } from './benefits';
-import { calculateStatementPaymentStatus, calculateStatementRemaining, daysUntil, isOverReviewThreshold, markPossibleDuplicates } from './calculations';
+import { shanghaiToday } from './businessDate';
+import { calculateStatementPaymentStatus, calculateStatementRemaining, daysUntil, isOverReviewThreshold, markPossibleDuplicates, withRepaymentsAsOf } from './calculations';
 import { needsCategory } from './categoryLearner';
 import { formatCents } from './money';
 import { valuePoints } from './points';
@@ -37,6 +38,7 @@ export interface AnnualFeeHeadline {
   detail: string;
   /** Remaining purchases (or yuan for amount-based rules); null when not applicable or not known. */
   gap: number | null;
+  staleProgress?: boolean;
 }
 
 export function waiverProgressUnit(card: Card) {
@@ -44,7 +46,16 @@ export function waiverProgressUnit(card: Card) {
   return /元|[¥￥]|金额/.test(rule) && !/笔|次/.test(rule) ? '元' : '笔';
 }
 
-export function cardAnnualFeeHeadline(card: Card): AnnualFeeHeadline {
+/** Older ledgers store only the business date of the last manual check. */
+export function currentWaiverProgress(card: Card, today: string) {
+  const progress = card.waiverManualProgress;
+  if (!progress) return;
+  const updated = progress.updatedAt?.slice(0, 10);
+  const year = card.waiverProgressYear ?? (validDate(updated) ? Number(updated.slice(0, 4)) : undefined);
+  return year === Number(today.slice(0, 4)) ? progress : undefined;
+}
+
+export function cardAnnualFeeHeadline(card: Card, today = shanghaiToday()): AnnualFeeHeadline {
   const policy = resolveAnnualFeePolicy(card);
   if (policy === 'lifetime_free') {
     return { status: policy, badge: '有效期免年费 ✓', detail: '无需刷卡达标。', gap: null };
@@ -58,7 +69,11 @@ export function cardAnnualFeeHeadline(card: Card): AnnualFeeHeadline {
     return { status: policy, badge: fee ? `刚性年费 ${fee}` : '刚性年费', detail: '刷卡不能减免这笔年费。', gap: null };
   }
   const rule = card.waiverRuleText?.trim() ?? '';
-  const progress = card.waiverManualProgress;
+  const progress = currentWaiverProgress(card, today);
+  if (card.waiverManualProgress && !progress) {
+    return { status: 'action_needed', badge: '本周期未核对，待更新刷免进度', gap: null, staleProgress: true,
+      detail: `请按银行记录更新 ${today.slice(0, 4)} 年刷免进度，往年进度不计入本周期。` };
+  }
   if (!progress || progress.target <= 0 || progress.completed < 0) {
     return { status: 'action_needed', badge: '可刷免，进度待核对', detail: rule || '请核对银行显示的刷免进度。', gap: null };
   }
@@ -77,7 +92,7 @@ export function cardAnnualFeeHeadline(card: Card): AnnualFeeHeadline {
 export function annualFeeOverview(cards: Card[], today: string) {
   const month = Number(today.slice(5, 7));
   const rows = cards.map(card => {
-    const headline = cardAnnualFeeHeadline(card);
+    const headline = cardAnnualFeeHeadline(card, today);
     const applicable = card.status === 'active' && headline.status !== 'lifetime_free';
     const monthsLeft = applicable && card.annualFeeMonth ? (card.annualFeeMonth - month + 12) % 12 : null;
     return { card, headline, monthsLeft, missingMonth: applicable && !card.annualFeeMonth };
@@ -92,18 +107,19 @@ export function annualFeeOverview(cards: Card[], today: string) {
 
 export function generateTasks(data: LedgerData, today: string): FinancialTask[] {
   const tasks: FinancialTask[] = [];
+  const occurred = withRepaymentsAsOf(data, today).repayments;
   const names = new Map(data.cards.map(card => [card.id, card.cardName]));
   for (const row of data.statements) {
     const card = names.get(row.cardId) ?? row.cardId;
     const targetRoute = `/cards?tab=statements&month=${row.statementPeriod}&statement=${encodeURIComponent(row.id)}`;
     const base = { cardIds: [row.cardId], dueDate: row.dueDate, targetRoute };
-    const amountCents = calculateStatementRemaining(row, data.repayments);
+    const amountCents = calculateStatementRemaining(row, occurred);
     const days = daysUntil(today, row.dueDate);
     if (amountCents > 0 && days <= 7) {
       tasks.push({ ...base, id: `due:${row.id}`, priority: days < 0 ? 'P0' : 'P1', amountCents,
         title: `${card} · ${days < 0 ? '账单逾期' : days === 0 ? '今日到期' : `${days} 天后到期`}`,
         reason: `${row.statementPeriod} 账单仍有待还余额，请核对还款。` });
-    } else if (calculateStatementPaymentStatus(row, data.repayments) === 'user_marked_paid') {
+    } else if (calculateStatementPaymentStatus(row, occurred) === 'user_marked_paid') {
       tasks.push({ ...base, id: `confirm:${row.id}`, priority: 'P1', title: `${card} · 待银行确认`,
         reason: '已声明还清，核实入账后升级原还款记录。' });
     }
@@ -119,13 +135,15 @@ export function generateTasks(data: LedgerData, today: string): FinancialTask[] 
   const [year, month] = today.split('-').map(Number);
   for (const card of data.cards) {
     const { annualFeeMonth: feeMonth } = card;
-    if (card.status !== 'active' || !feeMonth) continue;
-    const headline = cardAnnualFeeHeadline(card);
-    if (headline.status !== 'action_needed' || headline.gap === null) continue;
+    if (card.status !== 'active') continue;
+    const headline = cardAnnualFeeHeadline(card, today);
+    if (headline.status !== 'action_needed' || (!headline.staleProgress && (headline.gap === null || !feeMonth))) continue;
     // The legacy card knows only the month. Remind from 30 days before it starts and throughout that month.
-    const dueDate = `${year + Number(feeMonth < month)}-${String(feeMonth).padStart(2, '0')}-01`;
-    if (daysUntil(today, dueDate) <= 30) tasks.push({ id: `waiver:${card.id}`, priority: 'P1', title: `${card.cardName} · 刷免未达标`,
-      reason: `${headline.badge}。预计 ${feeMonth} 月收年费，按月初预警。${headline.detail}`,
+    const dueDate = feeMonth ? `${year + Number(feeMonth < month)}-${String(feeMonth).padStart(2, '0')}-01` : undefined;
+    const urgent = dueDate && daysUntil(today, dueDate) <= 30;
+    if (urgent || headline.staleProgress) tasks.push({ id: `waiver:${card.id}`, priority: urgent ? 'P1' : 'P2',
+      title: `${card.cardName} · ${headline.staleProgress ? '本周期刷免进度待更新' : '刷免未达标'}`,
+      reason: `${headline.badge}。${feeMonth ? `预计 ${feeMonth} 月收年费，按月初预警。` : '年费月未设置。'}${headline.detail}`,
       cardIds: [card.id], dueDate, targetRoute: `/cards?waiver=${encodeURIComponent(card.id)}` });
   }
   for (const pool of data.pointPrograms ?? []) {

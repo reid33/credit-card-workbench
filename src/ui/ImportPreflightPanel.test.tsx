@@ -5,6 +5,15 @@ import { EMPTY_LEDGER, parseImportedRows, rowsToTransactions, runImportPreflight
 import { ImportPreflightPanel, MerchantColumnPicker } from './ImportPreflightPanel';
 import { PrivacyContext } from './privacy';
 
+it('displays failed file rows and counts in preflight, even if no row was parsed', () => {
+  const report = runImportPreflight(EMPTY_LEDGER, { transactions: [], failures: [
+    { source: '明细.csv', batchId: 'file', rowNumber: 12, reason: '无效日历日期' },
+  ] }, '2026-03-15');
+  const html = renderToStaticMarkup(<ImportPreflightPanel report={report} />);
+  expect(html).toContain('明细.csv · 1 行解析失败');
+  expect(html).toContain('无效日历日期（1 行）：第 12 行');
+});
+
 it('shows a red pause alert for a broken merchant column and a green pass after repair', () => {
   const render = (merchant: string) => {
     const today = '2026-03-15';

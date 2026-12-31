@@ -1,7 +1,9 @@
 import { spendingAccounts } from './accounts';
+import { validDate } from './businessDate';
 import { merchantSignature } from './calculations';
-import { parseImportedRows, type ParsedImportRow, type RawImportedRow } from './importers';
+import { parseImportedRows, type ImportRowFailure, type ParsedImportRow, type RawImportedRow } from './importers';
 import { formatCents } from './money';
+import { parseStatementSummary } from './repaymentOverview';
 import type { AppSettings, Card, CategoryRule, LedgerData, Transaction } from './types';
 
 export interface ImportStatement {
@@ -11,15 +13,23 @@ export interface ImportStatement {
   dueDate?: string;
 }
 
+/** Retain supplied dates for validation. Only a genuinely absent date may be inferred. */
+export function importStatementSummary(bill: Parameters<typeof parseStatementSummary>[0]) {
+  const summary = parseStatementSummary(bill);
+  return summary && { ...summary, dueDate: bill.dueDate?.trim() || undefined };
+}
+
 export interface ImportCandidate {
   transactions: Transaction[];
+  failures?: ImportRowFailure[];
   newCards?: Card[];
   statements?: ImportStatement[];
 }
 
 export interface PreflightIssue {
   id: string;
-  code: 'BATCH_UNNAMED_MERCHANTS' | 'POTENTIAL_DUPLICATE_CARD' | 'BATCH_SUSPECTED_MISC_FEE' | 'STATEMENT_AMOUNT_DIFF';
+  code: 'BATCH_UNNAMED_MERCHANTS' | 'POTENTIAL_DUPLICATE_CARD' | 'BATCH_SUSPECTED_MISC_FEE' | 'STATEMENT_AMOUNT_DIFF'
+    | 'STATEMENT_DUE_DATE_DIFF' | 'INVALID_STATEMENT_DATE' | 'ROW_PARSE_FAILED';
   severity: 'critical' | 'warn' | 'info';
   blocking: boolean;
   cardId: string;
@@ -33,6 +43,8 @@ export interface PreflightIssue {
   period?: string;
   previousBalanceCents?: number;
   balanceCents?: number;
+  previousDueDate?: string;
+  dueDate?: string;
   withinBatch?: boolean;
 }
 
@@ -40,7 +52,8 @@ export interface ImportPreflight {
   okToCommit: boolean;
   hasBlocking: boolean;
   issues: PreflightIssue[];
-  summary: { totalRows: number; newRows: number; duplicateRows: number; unnamedRows: number; statementCount: number };
+  failures: ImportRowFailure[];
+  summary: { totalRows: number; newRows: number; duplicateRows: number; unnamedRows: number; statementCount: number; failedRows: number };
 }
 
 export interface ImportDocument {
@@ -54,12 +67,15 @@ export interface ImportDocument {
 export function documentNeedsReview(document: ImportDocument, issues: PreflightIssue[]) {
   const { batchId, transactions, statement } = document;
   return issues.some(issue => {
+    if (issue.code === 'INVALID_STATEMENT_DATE') return statement?.cardId === issue.cardId
+      && statement.period === issue.period && statement.dueDate === issue.dueDate;
     if (issue.blocking) return issue.batchId === batchId;
     if (issue.code === 'POTENTIAL_DUPLICATE_CARD') {
       return statement?.cardId === issue.cardId || transactions.some(row => row.cardId === issue.cardId);
     }
-    return issue.code === 'STATEMENT_AMOUNT_DIFF' && statement?.cardId === issue.cardId && statement.period === issue.period
-      && (issue.withinBatch || statement.balanceCents === issue.balanceCents);
+    if (statement?.cardId !== issue.cardId || statement.period !== issue.period) return false;
+    if (issue.code === 'STATEMENT_DUE_DATE_DIFF') return issue.withinBatch || statement.dueDate === issue.dueDate;
+    return issue.code === 'STATEMENT_AMOUNT_DIFF' && (issue.withinBatch || statement.balanceCents === issue.balanceCents);
   });
 }
 
@@ -124,13 +140,50 @@ export function selectImportDocuments(existing: LedgerData, newCards: Card[], do
   return { cards, createdCount: created.length, transactions, statements, duplicateRows };
 }
 
+/** Only transaction rows can be removed by the current undo operation. */
+export function importImpact(before: LedgerData, after: LedgerData) {
+  const cards = new Map(before.cards.map(row => [row.id, row]));
+  const statements = new Map(before.statements.map(row => [row.id, row]));
+  return {
+    addedCards: after.cards.filter(row => !cards.has(row.id)).length,
+    updatedCards: after.cards.filter(row => cards.has(row.id) && cards.get(row.id)!.creditLimitCents !== row.creditLimitCents).length,
+    addedStatements: after.statements.filter(row => !statements.has(row.id)).length,
+    updatedStatements: after.statements.filter(row => statements.has(row.id) && JSON.stringify(statements.get(row.id)) !== JSON.stringify(row)).length,
+  };
+}
+
 function samples(rows: Transaction[]) {
   return rows.slice(0, 3).map(({ id, transactionDate, amountCents, merchant }) => ({ id, transactionDate, amountCents, merchant }));
 }
 
 export function runImportPreflight(existing: LedgerData, candidate: ImportCandidate, today: string): ImportPreflight {
-  const { transactions, newCards = [], statements = [] } = candidate;
+  const { newCards = [], statements = [] } = candidate;
+  const failures = [...candidate.failures ?? []];
+  const transactions = candidate.transactions.filter((row, index) => {
+    const reason = !validDate(row.transactionDate) ? '交易日期不是有效日历日期'
+      : !Number.isSafeInteger(row.amountCents) || row.amountCents <= 0 ? '交易金额无效' : '';
+    if (reason) failures.push({ source: '导入明细', batchId: row.importBatchId ?? '', rowNumber: index + 1, reason });
+    return !reason;
+  });
   const issues: PreflightIssue[] = [];
+  const failuresBySource = new Map<string, ImportRowFailure[]>();
+  for (const failure of failures) {
+    const group = failuresBySource.get(failure.batchId) ?? [];
+    group.push(failure);
+    failuresBySource.set(failure.batchId, group);
+  }
+  for (const [batchId, group] of failuresBySource) {
+    const reasons = new Map<string, number[]>();
+    for (const { reason, rowNumber } of group) {
+      const numbers = reasons.get(reason) ?? [];
+      numbers.push(rowNumber);
+      reasons.set(reason, numbers);
+    }
+    issues.push({ id: `ROW_PARSE_FAILED:${batchId}`, code: 'ROW_PARSE_FAILED', severity: 'critical', blocking: true,
+      batchId, cardId: '', count: group.length, title: `${group[0].source} · ${group.length} 行解析失败`,
+      diagnosis: Array.from(reasons, ([reason, numbers]) => `${reason}（${numbers.length} 行）：第 ${numbers.join('、')} 行`).join('；'),
+      suggestion: '失败行未纳入预览，请对照源文件修正后重新载入。' });
+  }
   const cards = new Map([...spendingAccounts(existing), ...newCards].map(card => [card.id, card]));
   const label = (id: string) => {
     const card = cards.get(id);
@@ -206,15 +259,26 @@ export function runImportPreflight(existing: LedgerData, candidate: ImportCandid
   // Match the documented-statement rule used by repaymentOverview. A missing
   // placeholder without an amount or snapshot is not a bank-confirmed zero.
   const balances = new Map<string, number>();
+  const dueDates = new Map<string, string>();
   for (const old of existing.statements) {
     if (old.coverageStatus !== 'missing' || old.statementBalanceCents > 0 || old.remainingAmountAsOfCents !== undefined) {
       balances.set(`${old.cardId}:${old.statementPeriod}`, old.statementBalanceCents);
+      dueDates.set(`${old.cardId}:${old.statementPeriod}`, old.dueDate);
     }
   }
   const incomingBalances = new Map<string, number>();
   const conflicts = new Set<string>();
-  for (const { cardId, period, balanceCents } of statements) {
+  for (const { cardId, period, balanceCents, dueDate } of statements) {
     const key = `${cardId}:${period}`;
+    if (!validDate(`${period}-01`) || (dueDate !== undefined && (!validDate(dueDate) || dueDate.slice(0, 7) < period))) {
+      const id = `INVALID_STATEMENT_DATE:${key}:${dueDate}`;
+      if (!conflicts.has(id)) issues.push({ id, code: 'INVALID_STATEMENT_DATE', severity: 'critical', blocking: true,
+        cardId, count: 1, period, dueDate, title: `${label(cardId)} · 账单日期无效`,
+        diagnosis: `账期 ${period} 或到期日 ${dueDate ?? '未提供'} 无效，或到期日早于账期。`,
+        suggestion: '请核对原始账单并修正日期，不能以推算日期替代错误日期。' });
+      conflicts.add(id);
+      continue;
+    }
     const previousBalanceCents = balances.get(key) ?? incomingBalances.get(key);
     const withinBatch = !balances.has(key);
     const id = `STATEMENT_AMOUNT_DIFF:${key}:${previousBalanceCents}:${balanceCents}`;
@@ -227,13 +291,26 @@ export function runImportPreflight(existing: LedgerData, candidate: ImportCandid
         suggestion: '请核对账期与本期应还，同一账期确认导入时将采用最后一份摘要。' });
     }
     if (!incomingBalances.has(key)) incomingBalances.set(key, balanceCents);
+    // An omitted due date preserves the existing one at confirmation.
+    if (dueDate !== undefined) {
+      const previousDueDate = dueDates.get(key);
+      const dateId = `STATEMENT_DUE_DATE_DIFF:${key}:${previousDueDate}:${dueDate}`;
+      if (previousDueDate && previousDueDate !== dueDate && !conflicts.has(dateId)) {
+        conflicts.add(dateId);
+        issues.push({ id: dateId, code: 'STATEMENT_DUE_DATE_DIFF', severity: 'warn', blocking: false, cardId,
+          count: 1, period, previousDueDate, dueDate, withinBatch, title: `${label(cardId)} · ${period} 账单到期日不一致`,
+          diagnosis: `${withinBatch ? '本批首份' : '原账单'}到期日 ${previousDueDate}，新到期日 ${dueDate}。`,
+          suggestion: '请核对银行原始账单，确认导入将覆盖原到期日。' });
+      }
+      if (!previousDueDate) dueDates.set(key, dueDate);
+    }
   }
 
   const order = { critical: 0, warn: 1, info: 2 };
   issues.sort((a, b) => order[a.severity] - order[b.severity]);
   const hasBlocking = issues.some(issue => issue.blocking);
-  return { okToCommit: !hasBlocking, hasBlocking, issues, summary: {
-    totalRows: transactions.length, newRows: additions.size, duplicateRows: transactions.length - additions.size,
+  return { okToCommit: !hasBlocking, hasBlocking, issues, failures, summary: {
+    totalRows: transactions.length + failures.length, failedRows: failures.length, newRows: additions.size, duplicateRows: transactions.length - additions.size,
     unnamedRows, statementCount: incomingBalances.size,
   } };
 }

@@ -73,6 +73,11 @@ function localOrigin(baseUrl: string) {
 }
 
 const money = (cents: number) => `¥${(cents / 100).toFixed(2)}`;
+const cardRef = (index: number) => `C${String(index + 1).padStart(2, '0')}`;
+const decisionLabels = {
+  formal: '正式账单待还', projected: '预估账单待核对', waiver: '请核对刷免进度', interest: '连续扣息风险',
+  annual_fee: '年费待核对', quality: '账本数据待核对', empty: '导入第一份账单', coverage: '账单覆盖待完善', stable: '近期暂无待处理账单',
+};
 
 async function callTool(id: RpcId, params: Fields, baseUrl: string) {
   const tool = tools.find(item => item.name === params.name);
@@ -90,7 +95,7 @@ async function callTool(id: RpcId, params: Fields, baseUrl: string) {
 
   try {
     const origin = localOrigin(baseUrl);
-    const link = (route: string) => `${origin}/#${route}`;
+    const link = (route: string, revision: number) => `${origin}/#${route}${route.includes('?') ? '&' : '?'}mode=${mode}&revision=${revision}`;
     async function request<K extends keyof Projections>(resource: K): Promise<Projections[K]> {
       const url = new URL(`/api/v2/${mode}/${resource}`, origin);
       if (typeof today === 'string') url.searchParams.set('today', today);
@@ -108,35 +113,47 @@ async function callTool(id: RpcId, params: Fields, baseUrl: string) {
 
     switch (tool.name) {
       case 'get_today': {
-        const { revision, asOf, primary, secondary, overdue, projectedOverdue, coverage } = await request('today');
-        const brief = (item: typeof primary) => ({
-          kind: item.kind, title: item.title.replace(/ · \d{4} · /, ' · '), reason: item.reason, cardId: item.cardId,
-          statementId: item.kind === 'formal' ? item.statementId : undefined,
-          period: item.kind === 'projected' ? item.bill.period : undefined,
-          amountCents: item.amountCents, dueDate: item.dueDate, deepLink: link(item.targetRoute),
-        });
+        const { revision, asOf, primary, secondary, overdue, projectedOverdue, coverage, facts } = await request('today');
+        const refs = new Map(facts.repayment.cards.map(({ card }, index) => [card.id, cardRef(index)]));
+        const brief = (item: typeof primary) => {
+          // Local titles and reasons are display strings and may contain private card labels.
+          const ref = item.cardId ? refs.get(item.cardId) ?? '信用卡' : undefined;
+          const title = `${ref ? `${ref} · ` : ''}${decisionLabels[item.kind]}`;
+          const reason = [item.dueDate && `${item.dueDate} 到期`, item.amountCents !== undefined && money(item.amountCents)]
+            .filter(Boolean).join(' · ') || '请在本机界面查看详情。';
+          return { kind: item.kind, title, reason, cardId: item.cardId, ref,
+            statementId: item.kind === 'formal' ? item.statementId : undefined,
+            period: item.kind === 'projected' ? item.bill.period : undefined,
+            amountCents: item.amountCents, dueDate: item.dueDate, deepLink: link(item.targetRoute, revision) };
+        };
         const focus = brief(primary);
         return output(id, `${asOf} 今日重点：${focus.title}。${focus.reason}\n${focus.deepLink}`,
           { mode, revision, asOf, primary: focus, secondary: secondary.map(brief), overdue, projectedOverdue, coverage });
       }
       case 'get_repayment_overview': {
-        const { cards, ...overview } = await request('repayments');
-        const rows = cards.map(row => ({
-          cardId: row.card.id, cardName: row.card.cardName, knownRemainingCents: row.knownRemainingCents,
-          formalDaysLeft: row.formalDaysLeft, projectedDaysLeft: row.projectedDaysLeft, projectedStatement: row.projectedStatement,
+        const { cards, revision, asOf, knownRemainingCents, projectedRemainingCents, totalDueCents, unbilledSpendCents,
+          declaredPaidCents, confirmedPaidCents, projectedCount, urgentCount } = await request('repayments');
+        const rows = cards.map((row, index) => ({
+          cardId: row.card.id, ref: cardRef(index), knownRemainingCents: row.knownRemainingCents,
+          formalDaysLeft: row.formalDaysLeft, projectedDaysLeft: row.projectedDaysLeft,
+          projectedStatement: row.projectedStatement && { period: row.projectedStatement.period, dueDate: row.projectedStatement.dueDate,
+            balanceCents: row.projectedStatement.balanceCents, transactionCount: row.projectedStatement.transactionCount,
+            deductedRepaymentCents: row.projectedStatement.deductedRepaymentCents },
           openStatements: row.openStatements.map(({ statement, remainingCents, daysLeft }) => ({
             statementId: statement.id, period: statement.statementPeriod, dueDate: statement.dueDate, remainingCents, daysLeft,
           })),
         }));
-        return output(id, `${overview.asOf} 正式待还 ${money(overview.knownRemainingCents)}，预估待核对 ${money(overview.projectedRemainingCents)}。`
-          + `7 天内到期或已逾期（含预估）${overview.urgentCount} 张卡。`, { ...overview, cards: rows });
+        return output(id, `${asOf} 正式待还 ${money(knownRemainingCents)}，预估待核对 ${money(projectedRemainingCents)}。`
+          + `7 天内到期或已逾期（含预估）${urgentCount} 张卡。`, { mode, revision, asOf, knownRemainingCents, projectedRemainingCents,
+            totalDueCents, unbilledSpendCents, declaredPaidCents, confirmedPaidCents, projectedCount, urgentCount, cards: rows });
       }
       case 'get_fee_findings': {
         // /facts includes both diagnostics from one revision; never forward the raw fee rows.
         const { revision, asOf, fees, dataQuality } = await request('facts');
         return output(id, `${asOf} 可尝试追回年费 ${fees.recoverableAnnualFees.length} 笔，循环利息风险 ${fees.recurringInterestRisks.length} 张卡，`
           + `疑似杂费 ${fees.suspectedMiscFees.length} 笔，数据质量问题 ${dataQuality.length} 项。`,
-          { mode, revision, asOf, ...fees, dataQuality });
+          { mode, revision, asOf, ...fees, dataQuality: dataQuality.map(({ code, severity, cardId, diagnosis, suggestion }) =>
+            ({ code, severity, cardId, diagnosis, suggestion })) });
       }
       case 'get_financial_profile': {
         const { revision, profile } = await request('profile');
@@ -145,14 +162,14 @@ async function callTool(id: RpcId, params: Fields, baseUrl: string) {
           { mode, revision, asOf: profile.asOf, profile });
       }
       case 'preview_repayment': {
-        const plan = await request('repayments/preview');
-        const { beforeCents, amountCents, remainingCents, period } = plan.preview;
+        const { preview, expectedRevision, asOf } = await request('repayments/preview');
+        const { beforeCents, amountCents, remainingCents, period, dueDate, isPartial, originalDueCents, statementId, input } = preview;
         const confirmation = '请在本机界面确认后提交';
-        const target = plan.preview.input.statementId ? `statement=${encodeURIComponent(plan.preview.input.statementId)}`
-          : `card=${encodeURIComponent(plan.preview.input.cardId)}`;
-        const deepLink = link(`/cards?tab=statements&month=${period}&${target}`);
+        const target = input.statementId ? `statement=${encodeURIComponent(input.statementId)}` : `card=${encodeURIComponent(input.cardId)}`;
+        const deepLink = link(`/cards?tab=statements&month=${period}&${target}`, expectedRevision);
         return output(id, `${period} 还款预览：待还 ${money(beforeCents)}，本次 ${money(amountCents)}，还后剩余 ${money(remainingCents)}。`
-          + `尚未入账，${confirmation}。\n${deepLink}`, { ...plan, confirmation, deepLink });
+          + `尚未入账，${confirmation}。\n${deepLink}`, { mode, asOf, expectedRevision, confirmation, deepLink,
+            preview: { statementId, period, dueDate, originalDueCents, beforeCents, amountCents, remainingCents, isPartial } });
       }
     }
   } catch (cause) {

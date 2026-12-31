@@ -101,6 +101,7 @@ export interface Card {
   annualFeeMonth?: number;
   waiverRuleText?: string;
   waiverManualProgress?: WaiverProgress;
+  waiverProgressYear?: number;
   rewardPlan?: RewardPlan;
   tags: string[];
   status: CardStatus;
@@ -230,6 +231,7 @@ export interface ImportBatch {
   sourceName: string;
   fingerprint: string;
   transactionIds: string[];
+  impact?: { addedCards: number; updatedCards: number; addedStatements: number; updatedStatements: number };
   status: 'active' | 'revoked';
 }
 

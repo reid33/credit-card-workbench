@@ -237,6 +237,21 @@ it('links the conditional waiver headline directly to the matching progress form
   expect(host.querySelector<HTMLInputElement>('[name="completed"]')?.value).toBe('8');
 });
 
+it('opens an expired waiver with zero completed and saves the current assessment year', async () => {
+  let ledger: LedgerData = { ...emptyLedger(), cards: [{ ...DEMO_DATA.cards[0], waiverProgressYear: 2025,
+    waiverManualProgress: { completed: 12, target: 12, updatedAt: '2025-12-15' } }] };
+  vi.spyOn(IndexedDbRepository.prototype, 'load').mockImplementation(async () => ledger);
+  vi.spyOn(IndexedDbRepository.prototype, 'save').mockImplementation(async next => { ledger = next; });
+  await act(async () => root.render(<App key="expired-waiver" />));
+  expect(host.textContent).not.toContain('已刷满免年费');
+  await click('本周期未核对', host);
+  expect(host.querySelector<HTMLInputElement>('[name="completed"]')?.value).toBe('0');
+  await fill('completed', '3');
+  await click('保存', host.querySelector('form')!);
+  expect(ledger.cards[0]).toMatchObject({ waiverProgressYear: 2026, waiverManualProgress: { completed: 3, target: 12 } });
+  expect(host.textContent).toContain('还差 9 笔免年费');
+});
+
 it('triages fees by amount and per-card interest, expands health and evidence, and preserves the complete register', async () => {
   const card = DEMO_DATA.cards[0];
   const tx = (id: string, type: Transaction['type'], amountCents: number, patch: Partial<Transaction> = {}): Transaction => ({

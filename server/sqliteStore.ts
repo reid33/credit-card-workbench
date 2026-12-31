@@ -3,12 +3,10 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, write
 import { join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { checkCents, validDate, validateBankDocuments } from '../src/domain/accounts';
 import { calculateNetWorth } from '../src/domain/assets';
-import { auditJournal } from '../src/domain/auditEngine';
-import { withJournal } from '../src/domain/journal';
 import { buildRepaymentOverview } from '../src/domain/repaymentOverview';
-import { EMPTY_LEDGER, type LedgerData } from '../src/domain/types';
+import type { LedgerData } from '../src/domain/types';
+import { normalizeSnapshot } from '../src/domain/validateLedger';
 import { DEMO_DATA, emptyLedger } from '../src/storage/demoData';
 import type { StorageMode } from '../src/storage/repository';
 
@@ -60,32 +58,7 @@ export function isMode(value: unknown): value is StorageMode {
   return value === 'personal' || value === 'demo';
 }
 
-// Upgrade v1 source documents only. Rebuilding an existing journal would hide
-// corrupted postings; historical snapshots must never be advanced by a restore.
-export function normalizeSnapshot(input: LedgerData): LedgerData {
-  if (!input || ![1, 2, 3].includes(input.schemaVersion)) throw new Error('不支持的账本版本');
-  for (const key of ['cards', 'transactions', 'statements', 'repayments', 'refundAllocations', 'importBatches'] as const) {
-    if (!Array.isArray(input[key])) throw new Error('账本缺少必填数组');
-  }
-  if (input.schemaVersion >= 2 && (!Array.isArray(input.journalEntries) || !Array.isArray(input.postings))) {
-    throw new Error('备份缺少分录或过账行');
-  }
-  const data = { ...EMPTY_LEDGER, ...input, schemaVersion: 3 };
-  for (const key of [...Object.keys(EMPTY_LEDGER) as (keyof LedgerData)[], 'categoryRules', 'workBooks'] as const) {
-    if ((Array.isArray(EMPTY_LEDGER[key]) || key === 'categoryRules' || key === 'workBooks')
-      && key in data && !Array.isArray(data[key])) throw new Error('账本数组无效');
-  }
-  validateBankDocuments(data);
-  for (const row of data.statements) {
-    checkCents(row.statementBalanceCents);
-    checkCents(row.minimumPaymentCents);
-    if (row.remainingAmountAsOfCents !== undefined) checkCents(row.remainingAmountAsOfCents);
-    if (!validDate(row.dueDate) || !validDate(`${row.statementPeriod}-01`)) throw new Error('账单日期无效');
-  }
-  const next = input.schemaVersion === 1 ? withJournal(data) : data;
-  if (auditJournal(next).length) throw new Error('备份分录校验失败');
-  return next;
-}
+export { normalizeSnapshot };
 
 function totals(data: LedgerData, today: string) {
   return {
@@ -180,7 +153,7 @@ export class SqliteStore {
 
   migrateFromJson(mode: StorageMode, rawJson: string, today: string) {
     const original: LedgerData = JSON.parse(rawJson);
-    const data = normalizeSnapshot(original);
+    const data = normalizeSnapshot(original, today);
     const before = totals(original, today);
     return this.runTransaction(() => {
       const current = this.readState(mode);

@@ -52,11 +52,10 @@ export function WorkTransfer({ row }: { row: Pick<Transaction, 'id' | 'isWorkAdv
 }
 
 type WorkReport = ReturnType<typeof summarizeWorkLedger>;
-const today = () => new Date().toISOString().slice(0, 10);
 
 function EntryForm({ report, workBookId, bookName }: { report: WorkReport; workBookId: string; bookName: string }) {
   const { formatCents } = usePrivacy();
-  const { data, updateData, notify } = useLedger();
+  const { data, updateData, notify, repository } = useLedger();
   const [type, setType] = useState<WorkLedgerEntry['type']>('deposit');
   const [paymentMethod, setPaymentMethod] = useState<WorkPaymentMethod>('cash');
   const [targetBankAccountId, setTargetBank] = useState('');
@@ -117,7 +116,7 @@ function EntryForm({ report, workBookId, bookName }: { report: WorkReport; workB
           </select>
         </Field>
       </div>}
-      <Field label="日期"><input className={cn(inputClass, 'min-w-0')} required type="date" name="date" defaultValue={today()} /></Field>
+      <Field label="日期"><input className={cn(inputClass, 'min-w-0')} required type="date" name="date" defaultValue={repository.today} /></Field>
       <Field label="往来名称"><input className={inputClass} key={linked?.key ?? 'title'} required name="title" placeholder={WORK_TYPES[type]} defaultValue={linked ? `报销 · ${linked.title}` : ''} /></Field>
       <Field label="金额（元）"><input className={inputClass} key={linked?.key ?? 'amount'} required inputMode="decimal" name="amount" placeholder="0.00" readOnly={!!linked} defaultValue={linked ? String(linked.amountCents / 100) : ''} /></Field>
       {type !== 'reimbursement_in' ? (
@@ -141,14 +140,14 @@ function EntryForm({ report, workBookId, bookName }: { report: WorkReport; workB
 
 function Advances({ report, workBookId }: { report: WorkReport; workBookId: string }) {
   const { formatCents, text } = usePrivacy();
-  const { data, updateData, notify } = useLedger();
+  const { data, updateData, notify, repository } = useLedger();
   const [busy, setBusy] = useState(false);
   const books = listWorkBooks(data);
 
   async function change(key: string, status: WorkStatus) {
     setBusy(true);
     try {
-      await updateData(setWorkStatus(data, key, status, today()));
+      await updateData(setWorkStatus(data, key, status, repository.today));
       notify(status === 'reimbursed' ? '已全额报销并生成一笔关联入账' : '已更新报销状态');
     } catch (error) { notify(error instanceof Error ? error.message : '状态更新失败', 'error'); }
     finally { setBusy(false); }

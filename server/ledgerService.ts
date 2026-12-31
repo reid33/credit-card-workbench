@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { validDate } from '../src/domain/accounts';
+import { shanghaiToday, validDate } from '../src/domain/businessDate';
 import { diagnoseAbnormalFees } from '../src/domain/dataQuality';
 import { buildFinancialProfile } from '../src/domain/financialProfile';
 import { commitRepayment, getFinancialFacts, getToday, previewRepayment, type RepaymentInput } from '../src/domain/ledgerFacade';
@@ -31,8 +31,7 @@ export class LedgerError extends Error {
   }
 }
 
-const shanghai = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
-function asOf(mode: StorageMode, today = mode === 'demo' ? DEMO_TODAY : shanghai.format(new Date())) {
+function asOf(mode: StorageMode, today = mode === 'demo' ? DEMO_TODAY : shanghaiToday()) {
   if (!validDate(today)) throw new LedgerError(400, 'INVALID_DATE');
   return today;
 }
@@ -77,7 +76,7 @@ export class LedgerService {
   readRecovery(mode: StorageMode) { return this.store.readRecovery(mode); }
 
   writeRecovery(mode: StorageMode, snapshot: LedgerData, expectedRevision?: number) {
-    const data = checked(() => normalizeSnapshot(snapshot));
+    const data = checked(() => normalizeSnapshot(snapshot, asOf(mode)));
     this.store.runTransaction(() => {
       if (expectedRevision === undefined) return this.store.writeRecovery(mode, data);
       // Capture the exact durable snapshot, including its historical journal, under the write lock.
@@ -120,11 +119,12 @@ export class LedgerService {
   }
 
   commitRepaymentCommand(mode: StorageMode, input: WriteInput & Payment, today?: string) {
+    const date = asOf(mode, today);
     return this.execute(mode, 'commitRepayment', input, data => {
-      const preview = prepare(data, input, asOf(mode, today));
+      const preview = prepare(data, input, date);
       const { next, statementId, remainingCents } = commitRepayment(data, preview);
       return { next, result: { statementId, amountCents: preview.amountCents, remainingCents } };
-    });
+    }, date);
   }
 
   commitAnnualFeePolicyCommand(mode: StorageMode, input: WriteInput & FeePolicy) {
@@ -140,11 +140,11 @@ export class LedgerService {
   }
 
   saveLedgerSnapshotCommand(mode: StorageMode, input: WriteInput & { data: LedgerData }) {
-    return this.execute(mode, 'saveLedgerSnapshot', input, () => ({ next: normalizeSnapshot(input.data), result: {} }));
+    return this.execute(mode, 'saveLedgerSnapshot', input, () => ({ next: input.data, result: {} }));
   }
 
   private execute<T extends object>(mode: StorageMode, command: Command, input: WriteInput,
-    apply: (data: LedgerData) => { next: LedgerData; result: T }) {
+    apply: (data: LedgerData) => { next: LedgerData; result: T }, today = asOf(mode)) {
     if (!input || typeof input.requestId !== 'string' || !/^[\w.:-]{1,128}$/.test(input.requestId)
       || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) throw new LedgerError(400, 'INVALID_COMMAND');
     const { requestId, expectedRevision } = input;
@@ -161,11 +161,12 @@ export class LedgerService {
       const current = this.store.readState(mode);
       if (expectedRevision !== current.revision) throw new LedgerError(409, 'REVISION_CONFLICT', current.revision);
       const { next, result } = checked(() => apply(current.data));
+      const validated = checked(() => normalizeSnapshot(next, today));
       const revision = current.revision + 1;
       const updatedAt = new Date().toISOString();
       event = { mode, revision, command, updatedAt };
       const response = { ...event, requestId, ...result };
-      tx.record({ revision, updatedAt, data: { ...next, updatedAt } }, command, requestId, hash, response, started);
+      tx.record({ revision, updatedAt, data: { ...validated, updatedAt } }, command, requestId, hash, response, started);
       return response;
     }, mode);
     // COMMIT has succeeded. A stale or disconnected listener must not fail the write or its receipt.

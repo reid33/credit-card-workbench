@@ -4,8 +4,10 @@ import { analyzeEntities } from './entities';
 import { calculateMonthlyMetrics } from './calculations';
 import { analyzeAssets, calculateNetWorth } from './assets';
 import { diagnoseSpending } from './diagnostics';
+import { buildFinancialProfile } from './financialProfile';
+import { formatCents } from './money';
 import { EMPTY_LEDGER, type Transaction, type WorkLedgerEntry } from './types';
-import { addWorkEntry, setWorkAdvance, setWorkStatus, summarizeWorkLedger } from './workLedger';
+import { addWorkEntry, listWorkBooks, setWorkAdvance, setWorkStatus, summarizeWorkLedger } from './workLedger';
 import { DEMO_DATA } from '../storage/demoData';
 import { IndexedDbRepository } from '../storage';
 
@@ -17,6 +19,25 @@ const date = '2026-12-22';
 const fund: WorkLedgerEntry = { id: 'fund', title: '周转金', type: 'deposit', amountCents: 150000, date, status: 'received' };
 
 describe('unit advances', () => {
+  it('counts external bank reimbursements once across books and moves the entire settled voucher', () => {
+    const bank = DEMO_DATA.bankAccounts![0];
+    const initial = setWorkAdvance({ ...data, bankAccounts: [bank] }, 'x', true, 'work-b');
+    const receipt = { ...fund, type: 'reimbursement_in' as const, workBookId: 'work-b', targetBankAccountId: bank.id };
+    const independent = addWorkEntry(initial, receipt);
+    const settled = addWorkEntry(independent, { ...receipt, id: 'linked', expenseKey: 'card:x', amountCents: card.amountCents });
+    expect(summarizeWorkLedger(settled, 'work-a').incomeCents).toBe(0);
+    const moved = setWorkAdvance(settled, 'x', true, 'work-a');
+    expect(moved.workEntries![1]).toEqual({ ...settled.workEntries![1], workBookId: 'work-a' });
+    expect(moved.incomeRecords).toEqual(settled.incomeRecords);
+    expect(moved.transactions[0].workReimbursementStatus).toBe('reimbursed');
+    for (const ledger of [settled, moved]) {
+      const totals = listWorkBooks(ledger).map(book => summarizeWorkLedger(ledger, book.id).incomeCents);
+      expect(totals.reduce((sum, amount) => sum + amount, 0)).toBe(summarizeWorkLedger(ledger).incomeCents);
+      expect(summarizeWorkLedger(ledger).incomeCents).toBe(270000);
+      expect(buildFinancialProfile(ledger, date).profile.workBooks.map(book => book.income)).toEqual(totals.map(amount => formatCents(amount)));
+    }
+  });
+
   it('removes an advance from all personal reports and restores the same capped net amount, dates and states on withdrawal', () => {
     const original = { ...data, transactions: [card, { ...card, id: 'refund', transactionDate: '2027-01-05', type: 'refund' as const, amountCents: 2000 }],
       refundAllocations: [{ id: 'a', expenseTransactionId: 'x', refundTransactionId: 'refund', amountCents: 2000, createdAt: '' }] };

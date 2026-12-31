@@ -23,6 +23,15 @@ const formal = { ...payment, statementId: bill.id };
 const estimate = { ...payment, period: '2026-12', amountCents: 500 };
 
 describe('today decisions and common facts', () => {
+  it('keeps historical bank cash, liabilities and repayment decisions together before a later payment', () => {
+    const before = { ...ledger, bankAccounts: [bank] };
+    const after = recordStatementPayment(before, bill.id, '2026-12-21', { today: '2026-12-21', bankAccountId: bank.id });
+    const { facts, primary } = getToday(after, today);
+    expect(primary).toMatchObject({ kind: 'formal', amountCents: 12500 });
+    expect(facts.repayment).toMatchObject({ knownRemainingCents: 12500, declaredPaidCents: 0 });
+    expect(facts.assets).toMatchObject({ totalLiabilitiesCents: 12500, totalAssetsCents: bank.openingBalanceCents });
+  });
+
   it('sorts formal bills first, counting overdue cards separately from their statements and keeping distinct cycles', () => {
     const data = { ...base, cards: [card, second], statements: [
       { ...bill, id: 'next', cardId: 'b', dueDate: '2026-12-27' },

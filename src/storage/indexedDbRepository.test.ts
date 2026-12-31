@@ -1,7 +1,37 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { validateLedger } from '../domain/validateLedger';
+import { addWorkEntry } from '../domain/workLedger';
 import { DEMO_DATA, emptyLedger } from './demoData';
 import { calculateBackupDiff, IndexedDbRepository } from './indexedDbRepository';
 import { loadFromLocalDisk, probeLocalDisk, resetLocalDiskProbe, saveToLocalDisk, subscribeLocalDiskRevision } from './localDisk';
+
+it('restores a standalone external reimbursement paid into a bank and rejects an inconsistent link', async () => {
+  const repo = new IndexedDbRepository('personal');
+  const bank = DEMO_DATA.bankAccounts![0];
+  const next = addWorkEntry({ ...emptyLedger(), bankAccounts: [bank] }, { id: 'receipt', type: 'reimbursement_in',
+    title: '外单位报销', date: '2026-12-20', workBookId: 'work-b', targetBankAccountId: bank.id, amountCents: 1234, status: 'received' });
+  await repo.save(next);
+  const raw = await repo.exportJson();
+  expect(await repo.diffBackup(raw)).toMatchObject({ incomeCount: 1 });
+  expect((await repo.importJson(raw)).data).toEqual(JSON.parse(raw));
+  const broken = JSON.parse(raw);
+  broken.workEntries[0].targetBankAccountId = 'other';
+  await expect(repo.diffBackup(JSON.stringify(broken))).rejects.toThrow(/银行报销/);
+});
+
+it('uses the same statement and cumulative refund limits for saving and recovery', async () => {
+  const repo = new IndexedDbRepository('personal');
+  const orphan = { ...emptyLedger(), statements: [DEMO_DATA.statements[0]] };
+  const allocation = DEMO_DATA.refundAllocations[0];
+  const refund = DEMO_DATA.transactions.find(row => row.id === allocation.refundTransactionId)!;
+  const excess = { ...DEMO_DATA, refundAllocations: [...DEMO_DATA.refundAllocations, { ...allocation, id: 'second',
+    amountCents: refund.amountCents - allocation.amountCents + 1 }] };
+  for (const [bad, message] of [[orphan, /信用卡不存在/], [excess, /退款可分配/]] as const) {
+    expect(() => validateLedger(bad)).toThrow(message);
+    await expect(repo.save(bad)).rejects.toThrow(message);
+    await expect(repo.diffBackup(JSON.stringify(bad))).rejects.toThrow(message);
+  }
+});
 
 it('migrates a v2 journal without changing bank documents, snapshots, reviews, allocations or work history', async () => {
   const { pointPrograms, cardBenefits, investmentPolicy, cardRewards, ...v2 } = structuredClone(DEMO_DATA);

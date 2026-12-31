@@ -20,7 +20,7 @@ const rate = (value: number | null) => value === null ? '—' : percent(value);
 
 function AccountDialog({ action, accountId, paymentId, close }: { action: Action; accountId: string; paymentId?: string; close: () => void }) {
   const { formatCents } = usePrivacy();
-  const { data, updateData, notify, mode } = useLedger();
+  const { data, updateData, notify, repository } = useLedger();
   const [bankId, setBankId] = useState(accountId);
   const account = data.bankAccounts?.find(row => row.id === bankId);
   const payment = data.repayments.find(row => row.paymentId === paymentId);
@@ -28,7 +28,7 @@ function AccountDialog({ action, accountId, paymentId, close }: { action: Action
   const [incomeType, setIncomeType] = useState<IncomeRecord['incomeType']>('salary');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const today = mode === 'demo' ? '2026-12-29' : new Date().toISOString().slice(0, 10);
+  const today = repository.today;
   const snapshot = action === 'snapshot';
   const work = action === 'transfer' && kind === 'work_deposit';
   const paymentCard = data.cards.find(row => row.id === payment?.cardId);
@@ -56,7 +56,7 @@ function AccountDialog({ action, accountId, paymentId, close }: { action: Action
       } else {
         const statement = kind === 'card_repayment' ? data.statements.find(row => row.id === (payment?.statementId ?? text('statement'))) : undefined;
         next = addTransfer(data, { id, date, kind, amountCents, fromAccountId: work ? WORK_ACCOUNT : bankId,
-          toAccountId: work ? bankId : statement?.cardId ?? text('target'), linkedStatementId: statement?.id, linkedPaymentId: payment?.paymentId, note });
+          toAccountId: work ? bankId : statement?.cardId ?? text('target'), linkedStatementId: statement?.id, linkedPaymentId: payment?.paymentId, note }, today);
       }
       validateBankDocuments(next);
       await updateData(next);
@@ -93,7 +93,7 @@ function AccountDialog({ action, accountId, paymentId, close }: { action: Action
       {snapshot && <p className="rounded-xl bg-blue-50 p-3 text-xs leading-5 text-blue-900">请独立抄录银行对账单的截止日期和余额。系统按该日回算差额，不会改写账面余额。
         {account?.reconciledAsOf && account.reconciledBalanceCents !== undefined && <strong className="block">上次：{account.reconciledAsOf} · {formatCents(account.reconciledBalanceCents)}</strong>}</p>}
       {!payment && <div className="grid gap-3 sm:grid-cols-2">
-        <Field label={snapshot ? '对账日期' : action === 'account' ? '开户日期' : '日期'}><input className={inputClass} type="date" name="date" required defaultValue={today} /></Field>
+        <Field label={snapshot ? '对账日期' : action === 'account' ? '开户日期' : '日期'}><input className={inputClass} type="date" name="date" required defaultValue={today} max={kind === 'card_repayment' ? today : undefined} /></Field>
         <Field label={snapshot ? '对账单余额（元）' : action === 'account' ? '期初余额（元）' : '金额（元）'}><input className={inputClass} name="amount" inputMode="decimal" required placeholder="0.00" /></Field>
       </div>}
       {(action === 'income' || action === 'transfer') && <Field label="备注（选填）"><input className={inputClass} name="note" /></Field>}

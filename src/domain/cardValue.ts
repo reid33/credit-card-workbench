@@ -32,10 +32,10 @@ export function annualCardValues(data: LedgerData, year: string, today: string, 
     const potentialCents = unusedCents + (pointShares.get(card.id) ?? 0);
     const taskCount = tasks.filter(task => task.cardIds?.includes(card.id)).length;
     const progress = card.waiverManualProgress;
-    const waiverGap = cardAnnualFeeHeadline(card).gap;
+    const { gap: waiverGap, staleProgress } = cardAnnualFeeHeadline(card, today);
     const waiverDifficulty = progress && progress.target > 0 && waiverGap ? waiverGap / progress.target : 0;
     const review = card.status === 'active' && (netCents < 0 || (netCents === 0 && taskCount > 0 && !!waiverGap));
     return { card, cashbackCents, redeemedCents, savedCents, grossCostCents, recoveredCents, netCostCents,
-      netCents, potentialCents, unusedCents, taskCount, waiverGap, waiverDifficulty, review };
+      netCents, potentialCents, unusedCents, taskCount, waiverGap, staleProgress, waiverDifficulty, review };
   }).sort((a, b) => b[sort] - a[sort]);
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { checkCents } from '../domain';
+import { checkCents, currentWaiverProgress } from '../domain';
 import { Button, Field, inputClass } from './components';
 import { CardEntry, cents, field, NumberInput } from './CardEntry';
 import { useLedger } from './context';
@@ -14,6 +14,7 @@ export function CardFollowUp() {
   const [id, setId] = useState(params.get(statements ? 'statement' : 'waiver') ?? '');
   const statement = missing.find(row => row.id === id);
   const card = active.find(row => row.id === id);
+  const year = Number(repository.today.slice(0, 4));
   const close = () => setId('');
   if (statements && missing.length) return <div className="flex flex-wrap gap-2">
     {missing.map(row => <Button key={row.id} variant="soft" onClick={() => setId(row.id)}>补录 {row.statementPeriod} · {data.cards.find(item => item.id === row.cardId)?.cardName}</Button>)}
@@ -37,12 +38,13 @@ export function CardFollowUp() {
       const completed = Number(field(form, 'completed'));
       const target = Number(field(form, 'target'));
       if (!Number.isSafeInteger(completed) || !Number.isSafeInteger(target) || completed < 0 || target <= 0) throw new Error('请填写有效的进度和目标');
-      return { ...data, cards: data.cards.map(row => row.id === id ? { ...row, waiverManualProgress: { completed, target, updatedAt: repository.today } } : row) };
+      return { ...data, cards: data.cards.map(row => row.id === id ? { ...row, waiverProgressYear: year,
+        waiverManualProgress: { completed, target, updatedAt: repository.today } } : row) };
     }}>
       <Field label="卡片" hint={card.waiverRuleText}><select className={inputClass} value={card.id} onChange={event => setId(event.target.value)}>
         {active.map(row => <option key={row.id} value={row.id}>{row.cardName} · {row.last4}</option>)}
-      </select></Field><div />
-      <NumberInput name="completed" label="已完成（次或元）" integer value={card.waiverManualProgress?.completed ?? 0} />
+      </select></Field><p className="self-center text-sm">考核年度：{year} 年 · 请按银行本周期记录填写。</p>
+      <NumberInput name="completed" label="已完成（次或元）" integer value={currentWaiverProgress(card, repository.today)?.completed ?? 0} />
       <NumberInput name="target" label="目标（相同单位）" integer min={1} value={card.waiverManualProgress?.target} />
     </CardEntry>}
   </div>;

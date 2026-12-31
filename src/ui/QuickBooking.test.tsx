@@ -61,6 +61,21 @@ async function fill(value: string, selector = 'textarea') {
 }
 
 describe('QuickBooking financial director', () => {
+  it('keeps provider choices independent when switching from a configured Gemini advisor', async () => {
+    saveAiConfig(gemini);
+    await open();
+    await click('AI 引擎设置');
+    await click('记一笔 / 教规则');
+    expect(button('纯本地引擎').getAttribute('aria-pressed')).toBe('true');
+    await fill('所有亲密付算在老婆头上');
+    await click('解析预览');
+    expect(fetchMock).not.toHaveBeenCalled();
+    await click('本机 Ollama 大模型');
+    expect(readAiConfig()).toMatchObject({ provider: 'gemini', bookingProvider: 'ollama' });
+    await click('问问财务总监');
+    expect(button('Google 免费 Gemini').getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('sends every input including numbers and commands directly to read-only chat via the button or Enter', async () => {
     saveAiConfig(gemini);
     fetchMock.mockImplementation(async () => completion('请先核对 C01。'));

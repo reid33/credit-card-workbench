@@ -94,6 +94,13 @@ export function validateRefundAllocation(
   return { valid: true, crossMonth };
 }
 
+/** Historical projections must ignore both sides of a later card payment. */
+export function withRepaymentsAsOf(data: LedgerData, today: string): LedgerData {
+  if (!data.repayments.some(row => row.paidDate > today)) return data;
+  return { ...data, repayments: data.repayments.filter(row => row.paidDate <= today),
+    accountTransfers: data.accountTransfers?.filter(row => row.kind !== 'card_repayment' || row.date <= today) };
+}
+
 export function calculateStatementRemaining(statement: Statement, repayments: RepaymentRecord[]): number {
   return calculateStatementRemainingForEvidence(statement, repayments);
 }
@@ -172,6 +179,7 @@ export function getBatchRevocationDependencies(data: LedgerData, batchId: string
   confirmedCount: number;
   refundAllocationCount: number;
   repaymentCount: number;
+  rollbackBlocker?: string;
   canRevoke: boolean;
 } {
   const ids = new Set(data.transactions.filter((item) => item.importBatchId === batchId).map((item) => item.id));
@@ -179,12 +187,20 @@ export function getBatchRevocationDependencies(data: LedgerData, batchId: string
   const confirmedCount = data.transactions.filter((item) => ids.has(item.id) && (item.reviewStatus === 'confirmed' || item.isWorkAdvance)).length;
   const refundAllocationCount = data.refundAllocations.filter((item) => ids.has(item.refundTransactionId) || ids.has(item.expenseTransactionId)).length;
   const repaymentCount = data.repayments.filter((item) => ids.has(item.statementId) || statementIds.has(item.statementId)).length;
+  const batch = data.importBatches.find(item => item.id === batchId);
+  const impact = batch?.impact;
+  const effects = [impact?.addedCards && `新增 ${impact.addedCards} 张卡片`, impact?.updatedCards && `更新 ${impact.updatedCards} 张卡片额度`,
+    impact?.addedStatements && `新增 ${impact.addedStatements} 份正式账单`, impact?.updatedStatements && `覆盖 ${impact.updatedStatements} 份正式账单`,
+    !impact && statementIds.size && `关联 ${statementIds.size} 份正式账单`,
+    !impact && batch?.sourceName.startsWith('邮箱一键导入') && '旧邮箱批次无法核实建卡与账单变更'].filter(Boolean);
+  const rollbackBlocker = effects.length ? `${effects.join('、')}，无法完整回滚，不支持整批撤销。` : undefined;
   return {
     transactionCount: ids.size,
     confirmedCount,
     refundAllocationCount,
     repaymentCount,
-    canRevoke: confirmedCount === 0 && refundAllocationCount === 0 && repaymentCount === 0,
+    rollbackBlocker,
+    canRevoke: !rollbackBlocker && confirmedCount === 0 && refundAllocationCount === 0 && repaymentCount === 0,
   };
 }
 

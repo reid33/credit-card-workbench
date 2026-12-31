@@ -92,7 +92,8 @@ export function CardTransactionsModal({
   onClose: () => void;
 }) {
   const { formatCents } = usePrivacy();
-  const fee = cardAnnualFeeHeadline(card);
+  const { repository } = useLedger();
+  const fee = cardAnnualFeeHeadline(card, repository.today);
   const [monthFilter, setMonthFilter] = useState('all');
   const [keyword, setKeyword] = useState('');
   const [visibleCount, setVisibleCount] = useState(15);

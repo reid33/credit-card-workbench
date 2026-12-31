@@ -1,3 +1,4 @@
+import { validDate } from './businessDate';
 import { sumCents } from './money';
 import type { IncomeRecord, LedgerData, WorkBook, WorkLedgerEntry, WorkPaymentMethod, WorkStatus } from './types';
 
@@ -43,6 +44,7 @@ export function removeWorkBook(data: LedgerData, id: string): LedgerData {
 export function setWorkAdvance(data: LedgerData, id: string, enabled: boolean, workBookId = DEFAULT_WORK_BOOK_ID): LedgerData {
   const target = data.transactions.find(row => row.id === id);
   if (!target || target.type !== 'expense') throw new Error('仅普通消费可划入单位');
+  if (enabled && !listWorkBooks(data).some(book => book.id === workBookId)) throw new Error('所选单位账本不存在');
   if (Boolean(target.isWorkAdvance) === enabled && (!enabled || (target.workBookId ?? DEFAULT_WORK_BOOK_ID) === workBookId)) return data;
   const transactions = data.transactions.map(row => {
     if (row !== target) return row;
@@ -50,7 +52,12 @@ export function setWorkAdvance(data: LedgerData, id: string, enabled: boolean, w
     const { isWorkAdvance, workBookId: _wb, workReimbursementStatus, ...original } = row;
     return original;
   });
-  const next = { ...data, transactions, workEntries: (data.workEntries ?? []).filter(item => item.expenseKey !== `card:${id}`) };
+  const entries = data.workEntries ?? [];
+  const key = `card:${id}`;
+  const workEntries = enabled
+    ? entries.map(item => item.expenseKey === key ? { ...item, workBookId } : item)
+    : entries.filter(item => item.expenseKey !== key);
+  const next = { ...data, transactions, workEntries };
   summarizeWorkLedger(next);
   return next;
 }
@@ -78,10 +85,12 @@ function workExpenses(data: LedgerData, workBookId?: string) {
 }
 
 export function summarizeWorkLedger(data: LedgerData, workBookId?: string) {
+  // A bank receipt already assigned to any book must not fall back to work-a.
+  const entries = data.workEntries ?? [];
+  const linked = new Set(entries.map(row => row.linkedIncomeId));
   const matchBook = (id?: string) => !workBookId || (id ?? DEFAULT_WORK_BOOK_ID) === workBookId;
   const expenses = workExpenses(data, workBookId);
-  const receipts = (data.workEntries ?? []).filter(item => item.type !== 'expense' && matchBook(item.workBookId));
-  const linked = new Set(receipts.map(row => row.linkedIncomeId));
+  const receipts = entries.filter(item => item.type !== 'expense' && matchBook(item.workBookId));
   // Bank-level standalone reimbursement/deposit rows default to work-a when scoped.
   if (!workBookId || workBookId === DEFAULT_WORK_BOOK_ID) {
     for (const row of data.incomeRecords ?? []) {
@@ -120,8 +129,7 @@ export function summarizeWorkLedger(data: LedgerData, workBookId?: string) {
 
 export function validateWorkEntry(item: WorkLedgerEntry) {
   if (!item || typeof item.id !== 'string' || !item.id || typeof item.title !== 'string' || !item.title.trim()
-    || typeof item.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(item.date) || !Number.isFinite(Date.parse(item.date))
-    || new Date(item.date).toISOString().slice(0, 10) !== item.date || !Object.prototype.hasOwnProperty.call(WORK_TYPES, item.type)
+    || !validDate(item.date) || !Object.prototype.hasOwnProperty.call(WORK_TYPES, item.type)
     || (item.type === 'expense' ? !Object.prototype.hasOwnProperty.call(WORK_STATUSES, item.status) : item.status !== 'received')
     || (item.note !== undefined && typeof item.note !== 'string')) throw new Error('请检查单位往来日期、名称和状态');
   if (!Number.isSafeInteger(item.amountCents) || item.amountCents <= 0) throw new Error('金额必须为正整数分');
@@ -156,7 +164,7 @@ export function setWorkStatus(data: LedgerData, key: string, status: WorkStatus,
       incomeRecords = [...incomeRecords, bankIncome];
     }
     const payment: WorkLedgerEntry = receipt
-      ? { ...receipt, workBookId: receipt.workBookId ?? row.workBookId, linkedIncomeId }
+      ? { ...receipt, workBookId: row.workBookId, linkedIncomeId }
       : { id: `receipt:${key}`, workBookId: row.workBookId, type: 'reimbursement_in', expenseKey: key,
           title: `报销 · ${row.title}`, date, amountCents: row.amountCents, status: 'received' };
     validateWorkEntry(payment);

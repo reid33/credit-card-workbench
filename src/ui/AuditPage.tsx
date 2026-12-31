@@ -11,9 +11,9 @@ const tones = { error: 'red', warning: 'amber', unverified: 'slate' } as const;
 
 export function AuditPage() {
   const { text } = usePrivacy();
-  const { data, mode, notify } = useLedger();
+  const { data, repository, notify } = useLedger();
   const [run, setRun] = useState(1);
-  const date = mode === 'demo' ? '2026-12-29' : new Date().toISOString().slice(0, 10);
+  const date = repository.today;
   const report = useMemo(() => auditLedger(data, date), [data, date, run]);
   return <div className="space-y-5">
     <section className="rounded-2xl bg-navy p-6 text-white shadow-card">

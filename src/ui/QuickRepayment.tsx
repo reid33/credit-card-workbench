@@ -45,7 +45,7 @@ function previewDraft(ledger: LedgerData, cardId: string, today: string, bill: B
     const common = { today, cardId, paidDate: values.paidDate, amountCents: parseMoneyToCents(values.amount),
       bankAccountId: values.bankAccountId || undefined, note: values.note };
     const preview = previewRepayment(ledger, 'statement' in bill ? { ...common, statementId: bill.statement.id }
-      : { ...common, period: bill.period, balanceCents: parseMoneyToCents(values.balance), dueDate: values.dueDate });
+      : { ...common, period: bill.period, balanceCents: values.balance ? parseMoneyToCents(values.balance) : undefined, dueDate: values.dueDate });
     return { ...draft, preview, problem: undefined };
   } catch (reason) {
     return { ...draft, preview: undefined, problem: reason instanceof Error ? reason.message : '请检查还款信息' };
@@ -67,7 +67,8 @@ export function QuickRepayment({ card, bill, onPaid }: { card: Card; bill: Bill;
   const open = () => {
     const amount = (('statement' in bill ? bill.remainingCents : bill.balanceCents) / 100).toFixed(2);
     setError('');
-    setDraft(previewDraft(data, card.id, repository.today, bill, { amount, balance: amount, paidDate: repository.today,
+    const balance = 'period' in bill && bill.deductedRepaymentCents ? '' : amount;
+    setDraft(previewDraft(data, card.id, repository.today, bill, { amount, balance, paidDate: repository.today,
       dueDate: 'statement' in bill ? bill.statement.dueDate : bill.dueDate }));
   };
   const close = () => { if (!busy) setDraft(undefined); };
@@ -112,6 +113,8 @@ export function QuickRepayment({ card, bill, onPaid }: { card: Card; bill: Bill;
         <div className="rounded-xl bg-slate-50 p-3 text-sm">
           <p className="font-extrabold text-ink">{card.bankName} · {card.cardName} · {card.last4}</p>
           <p className="mt-1 text-slate-600">{period} 账单 · {formal ? '剩余待还' : '预估待还'} {formatCents(amount)}</p>
+          {!formal && !!target.deductedRepaymentCents && <p className="mt-2 text-xs font-bold text-amber-800">
+            预估已抵扣导入还款 {formatCents(target.deductedRepaymentCents)}。请填写银行原始账单应还金额。导入流水不会自动转为正式还款，请逐笔核对登记，避免重复。</p>}
           <p className="mt-2 text-xs leading-5 text-slate-500">{formal ? '默认全额，可改为部分还款。账单总额保持不变。'
             : '请对照银行账单核对应还总额与到期日，确认后先建档再登记还款。'}仅登记已发生的还款，不发起转账。</p>
         </div>
@@ -169,8 +172,9 @@ export function CardSnapshot({ card, row, onInspect, onPaid }: {
   card: Card; row?: RepaymentCard; onInspect?: () => void; onPaid?: Receipt;
 }) {
   const { text } = usePrivacy();
-  const headline = cardAnnualFeeHeadline(card);
-  const gap = card.status === 'active' && !!headline.gap;
+  const { repository } = useLedger();
+  const headline = cardAnnualFeeHeadline(card, repository.today);
+  const gap = card.status === 'active' && headline.status === 'action_needed';
   const identity = <><span className="min-w-0 break-words border-l-4 pl-2.5" style={{ borderColor: card.themeColor }}>
     {card.bankName} · {card.cardName} <span className="whitespace-nowrap text-slate-500">· {card.last4}{card.status === 'archived' && ' · 已归档'}</span>
   </span><ChevronRight size={16} className="shrink-0 text-slate-400" /></>;

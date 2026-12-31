@@ -1,4 +1,5 @@
-import { addIncome, addTransfer, hasUnpairedPayment, validDate, validateBankDocuments } from './accounts';
+import { addIncome, addTransfer, validDate, validateBankDocuments, validatePayment } from './accounts';
+import { shanghaiToday } from './businessDate';
 import { calculateStatementRemaining } from './calculations';
 import { appendTransactions, categoryRules, classifyExpense } from './categoryLearner';
 import { withJournal } from './journal';
@@ -115,7 +116,7 @@ export function expenseDecision(data: LedgerData, merchant: string) {
 
 // This is also the commit gate. Reserve statement debt across the entire
 // preview so two individually valid payments cannot overpay the same bill.
-export function draftErrors(data: LedgerData, drafts: BookingDraft[]) {
+export function draftErrors(data: LedgerData, drafts: BookingDraft[], today = shanghaiToday()) {
   const reserved = new Map<string, number>();
   return drafts.map(row => {
     const errors: string[] = [];
@@ -135,15 +136,12 @@ export function draftErrors(data: LedgerData, drafts: BookingDraft[]) {
       else if (target.openingDate > row.date) errors.push('早于转入账户开户日期');
     }
     if (row.kind === 'card_repayment') {
-      const bill = data.statements.find(item => item.id === row.statementId);
-      if (!bill) errors.push('请选择信用卡账单');
-      else if (row.amountCents && hasUnpairedPayment(data, bill.id, row.date, row.amountCents)) errors.push('已有同日同额还款，请在稽核页补关联');
-      else if (bill.balanceAsOf && bill.remainingAmountAsOfCents !== undefined && row.date <= bill.balanceAsOf) errors.push('还款须晚于账单快照');
-      else if (row.amountCents && row.amountCents > 0) {
-        const total = (reserved.get(bill.id) ?? 0) + row.amountCents;
-        if (total > calculateStatementRemaining(bill, data.repayments)) errors.push('累计还款超过待还');
-        reserved.set(bill.id, total);
-      }
+      const prior = reserved.get(row.statementId) ?? 0;
+      try {
+        const { amountCents } = validatePayment(data, row.statementId, row.date,
+          { today, bankAccountId: row.accountId, amountCents: row.amountCents ?? 0 }, prior);
+        reserved.set(row.statementId, prior + amountCents);
+      } catch (error) { errors.push(error instanceof Error ? error.message : '请核对还款'); }
     }
     return errors;
   });
@@ -154,9 +152,9 @@ export function bookingBatches(data: LedgerData) {
     .flatMap(row => row.batchId ? [row.batchId] : []))];
 }
 
-export function commitDrafts(data: LedgerData, drafts: BookingDraft[], batchId: string): LedgerData {
+export function commitDrafts(data: LedgerData, drafts: BookingDraft[], batchId: string, today = shanghaiToday()): LedgerData {
   if (!batchId || !drafts.length || bookingBatches(data).includes(batchId)) throw new Error('批次为空或已入账');
-  const errors = draftErrors(data, drafts).flat();
+  const errors = draftErrors(data, drafts, today).flat();
   if (errors.length) throw new Error(errors.join('；'));
   let next = data;
   const expenses: Transaction[] = [];
@@ -173,7 +171,7 @@ export function commitDrafts(data: LedgerData, drafts: BookingDraft[], batchId: 
     } else if (row.kind !== 'unknown' && Object.prototype.hasOwnProperty.call(TRANSFER_KINDS, row.kind)) {
       const statement = row.kind === 'card_repayment' ? data.statements.find(item => item.id === row.statementId) : undefined;
       next = addTransfer(next, { ...common, kind: row.kind, fromAccountId: row.kind === 'work_deposit' ? WORK_ACCOUNT : row.accountId,
-        toAccountId: statement?.cardId ?? (row.kind === 'work_deposit' ? row.accountId : row.toAccountId), linkedStatementId: statement?.id });
+        toAccountId: statement?.cardId ?? (row.kind === 'work_deposit' ? row.accountId : row.toAccountId), linkedStatementId: statement?.id }, today);
     } else throw new Error('请确认动作');
   });
   if (expenses.length) next = appendTransactions(next, expenses);

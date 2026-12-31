@@ -9,6 +9,13 @@ const data = { ...DEMO_DATA, categoryRules: [{ id: 'learned', pattern: '海岛�
   hitCount: 2, spendingNature: 'recurring' as const, beneficiary: 'child' as const, createdAt: date }] };
 
 describe('local multi-clause booking', () => {
+  it('rejects a future repayment in both the spoken preview and the entire commit', () => {
+    const rows = parseSpokenEntries('星海工资卡工资5000，星海工资卡还星海臻享白金卡50', data, date);
+    rows[1].date = '2026-12-30';
+    expect(draftErrors(data, rows, date)[1].join()).toMatch(/不能晚于今天/);
+    expect(() => commitDrafts(data, rows, 'future', date)).toThrow(/不能晚于今天/);
+  });
+
   it('parses individual actions and decimal 万, including transfer direction and a specific credit bill', () => {
     const rows = parseSpokenEntries('星海工资卡收到工资3.2万，星海工资卡转账5000到云帆储蓄卡。晨光备用卡收到分红320元;父母给晨光备用卡800\n星海工资卡还星海臻享白金卡50.09', data, date);
     expect(rows.map(row => row.amountCents)).toEqual([3200000, 500000, 32000, 80000, 5009]);

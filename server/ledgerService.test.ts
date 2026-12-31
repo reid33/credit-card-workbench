@@ -38,6 +38,19 @@ afterEach(() => {
 });
 
 describe('ledger commands', { timeout: 15000 }, () => {
+  it('rejects a snapshot with an orphan statement without advancing the SQLite revision', () => {
+    const data = { ...ledger, cards: [] };
+    expect(() => service.saveLedgerSnapshotCommand(mode, { data, requestId: 'orphan', expectedRevision: 1 })).toThrow('INVALID_COMMAND');
+    expect(service.revision(mode)).toBe(1);
+  });
+
+  it('rejects future payments before preview and under the commit lock', () => {
+    const future = { ...command, paidDate: '2026-12-21' };
+    expect(() => service.previewRepaymentCommand(mode, future, today)).toThrow('INVALID_COMMAND');
+    expect(() => service.commitRepaymentCommand(mode, future, today)).toThrow('INVALID_COMMAND');
+    expect(service.queryRepaymentOverview(mode, today)).toMatchObject({ revision: 1, knownRemainingCents: 50000 });
+  });
+
   it('rechecks two previews of ¥500 under the write lock and rejects the stale ¥500 payment after ¥300', () => {
     const other = new SqliteStore(dir);
     try {

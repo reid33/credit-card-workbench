@@ -4,6 +4,7 @@ import { IndexedDbRepository } from '../storage/indexedDbRepository';
 import { accountBalance, addIncome, addTransfer, familyCashFlow, reconcileAccount } from './accounts';
 import { analyzeAssets, calculateNetWorth } from './assets';
 import { auditLedger } from './auditEngine';
+import { shanghaiToday } from './businessDate';
 import { bankCode, cardCode } from './journal';
 import { WORK_ACCOUNT, type AccountTransfer, type IncomeRecord } from './types';
 import { summarizeWorkLedger } from './workLedger';
@@ -16,6 +17,16 @@ const payment: AccountTransfer = { id: 'pay', date, fromAccountId: a.id, toAccou
 const salary: IncomeRecord = { id: 'salary', date, accountId: a.id, amountCents: 100000, incomeType: 'salary', source: '虚构工资', note: '' };
 
 describe('bank documents, cash flow and vouchers', () => {
+  it('uses Shanghai midnight for the payment cutoff, including when linking a prior declaration', () => {
+    const before = shanghaiToday(new Date('2026-12-28T15:59:59Z'));
+    const after = shanghaiToday(new Date('2026-12-28T16:00:00Z'));
+    expect(before).toBe('2026-12-28');
+    expect(after).toBe(date);
+    expect(() => addTransfer(base, payment, before)).toThrow(/不能晚于今天/);
+    const paid = addTransfer(base, payment, after);
+    expect(() => addTransfer({ ...base, repayments: paid.repayments }, paid.accountTransfers![0], before)).toThrow(/不能晚于今天/);
+  });
+
   it('posts one balanced pair per document, including both sides of a bank transfer', () => {
     const data = addTransfer(addIncome(base, salary), { id: 'move', date, fromAccountId: a.id, toAccountId: b.id,
       amountCents: 101, kind: 'bank_transfer', note: '' });

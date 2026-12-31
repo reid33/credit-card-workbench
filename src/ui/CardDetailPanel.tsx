@@ -130,21 +130,21 @@ export function CardTransactionsModal({
         {/* 单卡核心参数条 */}
         <div className="grid grid-cols-2 gap-2.5 rounded-xl bg-slate-50 p-3 text-xs sm:grid-cols-4">
           <div>
-            <span className="text-slate-400">信用额度</span>
+            <span className="text-slate-500">信用额度</span>
             <p className="mt-0.5 font-extrabold text-slate-800">{card.creditLimitCents > 0 ? formatCents(card.creditLimitCents) : '待补充'}</p>
           </div>
           <div>
-            <span className="text-slate-400">账单日 / 还款日</span>
+            <span className="text-slate-500">账单日 / 还款日</span>
             <p className="mt-0.5 font-extrabold text-slate-800">
               {card.billingDay ? `${card.billingDay}日` : '未设'} / {card.dueDay ? `${card.dueDay}日` : '未设'}
             </p>
           </div>
           <div>
-            <span className="text-slate-400">年费节点</span>
+            <span className="text-slate-500">年费节点</span>
             <p className="mt-0.5 font-extrabold text-slate-800">{fee.status === 'lifetime_free' ? fee.badge : card.annualFeeMonth ? `预计 ${card.annualFeeMonth} 月` : '待补充'}</p>
           </div>
           <div>
-            <span className="text-slate-400">筛选消费合计</span>
+            <span className="text-slate-500">筛选消费合计</span>
             <p className="mt-0.5 font-extrabold text-brand">{formatCents(totalExpenseCents)}（{expenseRows.length} 笔）</p>
           </div>
         </div>
@@ -183,7 +183,7 @@ export function CardTransactionsModal({
 
         {/* 消费明细表（默认展示 15 笔，按需点击展开更多/全部） */}
         {filtered.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-400">
+          <div className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-500">
             当前筛选条件下暂无消费记录
           </div>
         ) : (

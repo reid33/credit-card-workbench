@@ -49,7 +49,7 @@ function SectionTabs({ tabs, title }: { tabs: Record<string, string>; title: str
                   layoutId="section-tab-pill"
                   aria-hidden="true"
                   transition={{ type: 'spring', stiffness: 520, damping: 38, mass: 0.7 }}
-                  className="absolute inset-0 rounded-[9px] bg-[#101D2E]"
+                  className="absolute inset-0 rounded-[9px] bg-brand"
                 />
               )}
               <span className="relative z-10">{label}</span>
@@ -271,6 +271,6 @@ function Workspace({ mode, onModeChange, onPrivacy, switched, deepLinkRevision }
         <Route path="*" element={<DashboardPage />} />
       </Routes>}
     </AppShell>
-    {toast && <div role="status" className={`fixed bottom-24 right-5 z-[60] rounded-xl px-4 py-3 text-sm font-bold text-white shadow-card lg:bottom-5 ${toast.tone === 'error' ? 'bg-red-600' : 'bg-mint'}`}>{text(toast.message)}</div>}
+    {toast && <div role="status" className={`fixed bottom-24 right-5 z-[60] rounded-xl px-4 py-3 text-sm font-bold text-white shadow-card lg:bottom-5 ${toast.tone === 'error' ? 'bg-red-600' : 'bg-emerald-600'}`}>{text(toast.message)}</div>}
   </LedgerContext.Provider>;
 }

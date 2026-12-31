@@ -245,8 +245,8 @@ export function WorkLedger() {
     <CardSurface className="p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#2157A5]">Independent Work Ledgers</div>
-          <p className="mt-0.5 text-xs text-[#596779]">各单位/专项账本完全独立核算、互不混算总账，可按需自由新增。</p>
+          <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-brand">Independent Work Ledgers</div>
+          <p className="mt-0.5 text-xs text-slate-500">各单位/专项账本完全独立核算、互不混算总账，可按需自由新增。</p>
         </div>
         <Button variant="soft" onClick={() => setCreatingBook(true)}><Plus size={15} />新增单位账本</Button>
       </div>
@@ -255,7 +255,7 @@ export function WorkLedger() {
           const stats = summarizeWorkLedger(data, book.id);
           const selected = book.id === activeBook.id;
           return (
-            <div key={book.id} className={cn('relative rounded-2xl border p-4 transition', selected ? 'border-[#101D2E] bg-[#101D2E] text-white' : 'border-[#E5E9EF] bg-[#FAFBFC] text-[#152334] hover:border-[#2157A5]/40')}>
+            <div key={book.id} className={cn('relative rounded-2xl border p-4 transition', selected ? 'border-navy bg-navy text-white' : 'border-slate-200 bg-slate-50 text-ink hover:border-[color:var(--hover-border)]')}>
               <button type="button" onClick={() => setActiveBookId(book.id)} className="block w-full text-left">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-sm font-extrabold">
@@ -265,9 +265,9 @@ export function WorkLedger() {
                     {book.kind === 'internal' ? '本单位' : book.kind === 'external' ? '外单位' : '自定义'}
                   </span>
                 </div>
-                {book.description && <p className={cn('mt-1 truncate text-xs', selected ? 'text-slate-300' : 'text-[#596779]')}>{book.description}</p>}
+                {book.description && <p className={cn('mt-1 truncate text-xs', selected ? 'text-slate-300' : 'text-slate-500')}>{book.description}</p>}
                 <div className="mt-3 flex items-baseline justify-between border-t border-current/10 pt-2.5 text-xs">
-                  <span className={selected ? 'text-slate-300' : 'text-[#596779]'}>独立结余 / 净垫付</span>
+                  <span className={selected ? 'text-slate-300' : 'text-slate-500'}>独立结余 / 净垫付</span>
                   <strong className="text-base font-extrabold tabular-nums">{formatCents(stats.balanceCents, true)}</strong>
                 </div>
               </button>
@@ -286,7 +286,7 @@ export function WorkLedger() {
     {/* Single Active Book Independent Summary */}
     <section className="grid items-center gap-5 rounded-2xl bg-navy p-6 text-white lg:grid-cols-[1fr_2fr]">
       <div>
-        <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#B89A62]">{activeBook.name} · 独立核算</p>
+        <p className="text-xs font-bold uppercase tracking-[0.14em] text-amber-200">{activeBook.name} · 独立核算</p>
         <strong className="my-2 block break-all text-3xl font-black tabular-nums">{formatCents(balanceCents, true)}</strong>
         <p className="text-sm text-slate-300">{balanceCents < 0 ? `对方尚欠我垫付款 ${formatCents(-balanceCents)}` : balanceCents > 0 ? '本账本备用金有结余' : '本账本往来已结清'}</p>
       </div>

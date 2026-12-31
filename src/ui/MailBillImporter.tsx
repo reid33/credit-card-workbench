@@ -106,7 +106,7 @@ function stageMail(data: LedgerData, selected: ParsedMailBill[]): MailDraft {
     if (staged) return staged.id;
     const id = `card-${crypto.randomUUID().slice(0, 8)}`;
     newCards.push({ id, bankName, cardName: `${bankName}信用卡`, last4, creditLimitCents: 0,
-      tags: ['邮箱自动建卡', '待补额度与年费'], status: 'active', themeColor: BANK_COLORS[bankName] ?? '#2157A5' });
+      tags: ['邮箱自动建卡', '待补额度与年费'], status: 'active', themeColor: BANK_COLORS[bankName] ?? '#0F5C4D' });
     return id;
   }
 
@@ -477,7 +477,7 @@ export function MailBillImporter({
                   key={key}
                   type="button"
                   onClick={() => applyPreset(key)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${preset === key ? 'bg-[#101D2E] text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'}`}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${preset === key ? 'bg-brand text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'}`}
                 >
                   {item.label}
                 </button>
@@ -533,7 +533,7 @@ export function MailBillImporter({
           {fetching ? '正在只读扫描账单…' : '开始只读拉取银行账单'}
         </Button>
         {accounts.length === 0 && (
-          <span className="text-xs text-slate-400">先点右上角「添加邮箱」配置 QQ / 163 / Gmail，或直接拖入 `.eml` 账单邮件。</span>
+          <span className="text-xs text-slate-500">先点右上角「添加邮箱」配置 QQ / 163 / Gmail，或直接拖入 `.eml` 账单邮件。</span>
         )}
       </div>
 

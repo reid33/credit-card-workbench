@@ -2,7 +2,22 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { analyzeSpending, EMPTY_LEDGER, type Transaction } from '../domain';
-import { SpendingPlot } from './analyticsCharts';
+import { chartPalette, SpendingPlot } from './analyticsCharts';
+import { Badge } from './components';
+
+it('keeps legacy blues and purples out of the chart palette', () => {
+  const legacy = new Set(['#3655d8', '#2157a5', '#405cda', '#4861db']);
+  expect(Object.values(chartPalette).filter(color => legacy.has(color.toLowerCase()))).toEqual([]);
+});
+
+it('renders distinct color classes for green, blue and purple badges', () => {
+  const tones = ['green', 'blue', 'purple'] as const;
+  const container = document.createElement('div');
+  container.innerHTML = renderToStaticMarkup(<>{tones.map(tone => <Badge key={tone} tone={tone}>{tone}</Badge>)}</>);
+  const styles = Array.from(container.children, badge =>
+    Array.from(badge.classList).filter(name => /^(bg|text)-/.test(name)).sort().join(' '));
+  expect(new Set(styles).size).toBe(tones.length);
+});
 
 it('draws the ¥1,288 bar above the ¥950 comparator on the same linear yuan tick scale', () => {
   const expense = (transactionDate: string, amountCents: number): Transaction => ({

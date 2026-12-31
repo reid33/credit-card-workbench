@@ -38,7 +38,7 @@ function profileExpense(row: Transaction): Transaction {
 }
 
 const cards = [
-  { id: 'card-sea', bankName: '星海银行', cardName: '星海臻享白金卡', last4: '1001', creditLimitCents: 5000000, billingDay: 8, dueDay: 28, annualFeeMonth: 3, waiverRuleText: '12 次刷免', waiverManualProgress: { completed: 8, target: 12, updatedAt: '2026-12-01' }, tags: ['常用'], status: 'active' as const, themeColor: '#3655d8' },
+  { id: 'card-sea', bankName: '星海银行', cardName: '星海臻享白金卡', last4: '1001', creditLimitCents: 5000000, billingDay: 8, dueDay: 28, annualFeeMonth: 3, waiverRuleText: '12 次刷免', waiverManualProgress: { completed: 8, target: 12, updatedAt: '2026-12-01' }, tags: ['常用'], status: 'active' as const, themeColor: '#0F5C4D' },
   { id: 'card-cloud', bankName: '云帆银行', cardName: '云帆旅行卡', last4: '1002', creditLimitCents: 3000000, billingDay: 15, dueDay: 5, annualFeeMonth: 7, waiverRuleText: '年消费 12,000 元', waiverManualProgress: { completed: 8600, target: 12000, updatedAt: '2026-11-26' }, tags: ['旅行'], status: 'active' as const, themeColor: '#0f9f82' },
   { id: 'card-morning', bankName: '晨光银行', cardName: '晨光生活金卡', last4: '1003', creditLimitCents: 2000000, billingDay: 20, dueDay: 12, annualFeeMonth: 11, waiverRuleText: '6 次刷免', waiverManualProgress: { completed: 4, target: 6, updatedAt: '2026-12-02' }, tags: ['日常'], status: 'active' as const, themeColor: '#e66b5d' },
   { id: 'card-lake', bankName: '澄湖银行', cardName: '澄湖数码卡', last4: '1004', creditLimitCents: 1500000, billingDay: 3, dueDay: 23, annualFeeMonth: 9, waiverRuleText: '3 次刷免', waiverManualProgress: { completed: 3, target: 3, updatedAt: '2026-10-10' }, tags: ['已达标'], status: 'active' as const, themeColor: '#8b5cf6' },
@@ -246,7 +246,7 @@ const demoLedger: LedgerData = {
     reserveMonths: 6, principles: ['单类权益不超过 60%', '保留 6 个月应急现金'] },
   bankAccounts: [
     { id: 'bank-sea', bankName: '星海银行', alias: '星海工资卡', last4: '6001', accountType: 'checking', openingDate: '2025-01-01',
-      openingBalanceCents: 320000, reconciledAsOf: '2026-12-28', reconciledBalanceCents: 20952200, themeColor: '#3655d8' },
+      openingBalanceCents: 320000, reconciledAsOf: '2026-12-28', reconciledBalanceCents: 20952200, themeColor: '#3B6E7C' },
     { id: 'bank-sail', bankName: '云帆银行', alias: '云帆储蓄卡', last4: '6002', accountType: 'savings', openingDate: '2025-01-01',
       openingBalanceCents: 1000000, reconciledAsOf: '2026-12-28', reconciledBalanceCents: 12062400, themeColor: '#047965' },
     { id: 'bank-dawn', bankName: '晨光银行', alias: '晨光备用卡', last4: '6003', accountType: 'checking', openingDate: '2025-01-01',

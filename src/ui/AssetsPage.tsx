@@ -7,7 +7,7 @@ import {
   analyzePolicy, POLICY_KEYS, POLICY_LABELS, shanghaiToday, sumCents, wealthAttribution,
   type AssetAnalysis, type AssetItem, type InvestmentPolicy,
 } from '../domain';
-import { DistributionDonut, Meter, percent, tick } from './analyticsCharts';
+import { chartPalette, DistributionDonut, Meter, percent, tick } from './analyticsCharts';
 import { usePrivacy } from './privacy';
 import { Badge, Button, CardSurface, cn, EmptyState, Field, inputClass, Modal, Progress } from './components';
 import { useLedger } from './context';
@@ -15,24 +15,24 @@ import { useLedger } from './context';
 const dimensions = { category: '类别', riskLevel: '风险', liquidity: '流动性' } as const;
 type Dimension = keyof typeof dimensions;
 const palettes = {
-  category: { cash: '#149d84', securities: '#405cda', wealth: '#8664d8', fixed_income: '#249ed1', other: '#e89a4c' },
-  riskLevel: { low: '#149d84', medium: '#e89a4c', high: '#df6458' },
-  liquidity: { high: '#149d84', medium: '#405cda', low: '#8664d8' },
+  category: { cash: chartPalette.pine, securities: chartPalette.slate, wealth: chartPalette.sand, fixed_income: chartPalette.sage, other: chartPalette.smoke },
+  riskLevel: { low: chartPalette.sage, medium: chartPalette.sand, high: chartPalette.terracotta },
+  liquidity: { high: chartPalette.pine, medium: chartPalette.slate, low: chartPalette.bronze },
 };
 const rate = (value: number | null) => value === null ? '无成本基数' : `${value > 0 ? '+' : ''}${percent(value)}`;
 
 function AssetHero({ report }: { report: AssetAnalysis }) {
   const { formatCents } = usePrivacy();
   return <section className="flex min-w-0 flex-col justify-between rounded-2xl bg-navy p-6 text-white shadow-card sm:p-8">
-    <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-indigo-100">
+    <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-brand-soft">
       <span className="inline-flex items-center gap-2"><Landmark size={18} />家庭净资产 · CNY</span>
       <span className="rounded-full bg-white/10 px-3 py-1 text-xs">{report.month} · 实时估值</span>
     </div>
     <div className="my-6">
       <strong className="block break-all text-3xl font-black tracking-tight sm:text-5xl">{formatCents(report.netWorthCents)}</strong>
-      <p className="mt-3 text-xs leading-5 text-indigo-100">总资产包含银行实时余额，已绑定持仓自动去重 · 负债按账单快照扣减有效还款{report.overdraftCents > 0 && `，含透支 ${formatCents(report.overdraftCents)}`}</p>
+      <p className="mt-3 text-xs leading-5 text-slate-300">总资产包含银行实时余额，已绑定持仓自动去重 · 负债按账单快照扣减有效还款{report.overdraftCents > 0 && `，含透支 ${formatCents(report.overdraftCents)}`}</p>
     </div>
-    <dl className="grid gap-4 border-t border-white/20 pt-5 text-xs text-indigo-100 sm:grid-cols-3">
+    <dl className="grid gap-4 border-t border-white/20 pt-5 text-xs text-slate-300 sm:grid-cols-3">
       <div><dt>总资产</dt><dd className="mt-1 break-all text-xl font-bold text-white">{formatCents(report.totalAssetsCents)}</dd></div>
       <div><dt><Link to="/cards?tab=statements" className="inline-flex items-center gap-1 hover:underline">信用卡待还及透支 <ArrowUpRight size={13} /></Link></dt>
         <dd className="mt-1 break-all text-xl font-bold text-white">{formatCents(report.totalLiabilitiesCents)}</dd></div>
@@ -77,7 +77,7 @@ function WealthBridge({ month }: { month: string }) {
   return <CardSurface className="insight-panel">
     <h2>本月净资产变化归因</h2>
     <dl className="my-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-5">{items.map(([label, amount], index) =>
-      <div key={label} className={cn('rounded-xl p-4', index === 3 ? 'bg-amber-50 text-amber-900' : index === 4 ? 'bg-indigo-50 text-brand' : 'bg-slate-50')}>
+      <div key={label} className={cn('rounded-xl p-4', index === 3 ? 'bg-amber-50 text-amber-900' : index === 4 ? 'bg-brand-soft text-brand' : 'bg-slate-50')}>
         <dt className="text-xs font-semibold">{label}</dt><dd className="mt-2 break-all text-lg font-black">{amount === null ? '缺少上月快照' : formatCents(amount, index > 0 && index < 4)}</dd>
       </div>)}</dl>
     <p className="insight-caption">期初 + 收支结余 + 估值变动 + 待解释变动 = 期末。结余沿用家庭收支口径，排除划转和报销。
@@ -148,7 +148,7 @@ function PolicyPanel({ report }: { report: AssetAnalysis }) {
           <td className="py-3 text-left font-semibold">{row.label}</td><td>{row.currentPercent.toFixed(1)}%</td><td>{row.targetPercent}%</td>
           <td className={cn('font-bold', (row.deviation ?? 0) < 0 ? 'text-amber-700' : 'text-brand')}>{row.deviation === null ? '—' : `${row.deviation > 0 ? '+' : ''}${row.deviation.toFixed(1)}`}</td>
         </tr>)}</tbody></table>
-      <div className="space-y-3 rounded-xl bg-indigo-50/70 p-4 text-sm leading-6">
+      <div className="space-y-3 rounded-xl bg-brand-soft/70 p-4 text-sm leading-6">
         <p className="font-bold text-brand">{editing ? '调整预览' : '再平衡参考'} · 应急目标 {candidate.reserveMonths} 个月</p>
         <p>{preview.advice}</p>
         {!!preview.reserveGapCents && <p>距应急目标还差 {formatCents(preview.reserveGapCents)}。</p>}
@@ -194,8 +194,8 @@ function WorthTrend({ report }: { report: AssetAnalysis }) {
     <p className="insight-caption">{report.trend[0].month} 至 {report.month} · 本月实时更新，缺少历史快照的月份留空</p>
     <div className="mt-4 h-64"><ResponsiveContainer width="100%" height="100%">
       <AreaChart data={report.trend} margin={{ top: 10, right: 18, bottom: 0, left: 0 }}>
-        <defs><linearGradient id="net-worth-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#405cda" stopOpacity={0.28} /><stop offset="100%" stopColor="#405cda" stopOpacity={0.02} /></linearGradient></defs>
-        <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="#e5eaf3" />
+        <defs><linearGradient id="net-worth-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--brand-primary)" stopOpacity={0.28} /><stop offset="100%" stopColor="var(--brand-primary)" stopOpacity={0.02} /></linearGradient></defs>
+        <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="var(--border-subtle)" />
         <XAxis dataKey="month" axisLine={false} tickLine={false} tick={tick} tickMargin={8} minTickGap={20} tickFormatter={(month: string) => month.slice(2).replace('-', '/')} />
         <YAxis width={65} tick={tick} axisLine={false} tickLine={false} tickFormatter={moneyTick} domain={['auto', 'auto']} allowDecimals={false} />
         <Tooltip content={({ active, payload }) => {
@@ -205,7 +205,7 @@ function WorthTrend({ report }: { report: AssetAnalysis }) {
             总资产 {formatCents(point.totalAssetsCents)}<br />待还 {formatCents(point.totalLiabilitiesCents)}
           </div> : null;
         }} />
-        <Area dataKey="netWorthCents" type="monotone" stroke="#405cda" strokeWidth={2.5} fill="url(#net-worth-fill)" isAnimationActive={false} dot={{ r: 2.5, fill: '#fff' }} activeDot={{ r: 4 }} />
+        <Area dataKey="netWorthCents" type="monotone" stroke="var(--brand-primary)" strokeWidth={2.5} fill="url(#net-worth-fill)" isAnimationActive={false} dot={{ r: 2.5, fill: '#fff' }} activeDot={{ r: 4 }} />
       </AreaChart>
     </ResponsiveContainer></div>
   </CardSurface>;

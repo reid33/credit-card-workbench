@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, Baby, Box, Gift, Heart, House, Plus, UserRound, UsersRound } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { addSubject, analyzeEntities, BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, spendingAccounts, type Beneficiary } from '../domain';
-import { cardLabel, Change, Meter, percent, tick } from './analyticsCharts';
+import { cardLabel, Change, chartPalette, colors, Meter, percent, tick } from './analyticsCharts';
 import { usePrivacy } from './privacy';
 import { Badge, Button, CardSurface, cn, Field, inputClass, Modal, StatusBadge } from './components';
 import { useLedger } from './context';
@@ -11,9 +11,14 @@ import { WorkLedger } from './WorkLedger';
 
 type Entity = ReturnType<typeof analyzeEntities>['entities'][number];
 const peopleIcons = { self: UserRound, spouse: Heart, child: Baby, elder: UsersRound, family: House, social: Gift };
-const colors = ['#4d6de3', '#19ad96', '#eaa149', '#9b72db', '#e67683', '#298ec1', '#778eaa', '#516273'];
-const carColors: Record<string, string> = { '油费/充电': '#39c6b5', 车险: '#648afa', 保养维修: '#f6b654', 停车过路: '#ac8df5', '洗车/其他': '#f07d91' };
-const segmentColor = (label: string, index: number) => carColors[label] ?? colors[index];
+const segmentColors: Record<string, string> = {
+  ...colors,
+  [CAR_CATEGORIES.energy]: chartPalette.sage,
+  [CAR_CATEGORIES.insurance]: chartPalette.smoke,
+  [CAR_CATEGORIES.maintenance]: chartPalette.sand,
+  [CAR_CATEGORIES.parking]: chartPalette.moss,
+  [CAR_CATEGORIES.other]: chartPalette.terracotta,
+};
 
 function CarIllustration() {
   return <svg viewBox="0 0 420 154" className="mx-auto w-full max-w-[390px]" role="img" aria-label="银蓝色家用车侧面插画">
@@ -40,14 +45,14 @@ function CarCard({ item, year, active, select }: { item: Entity; year: number; a
   return <button onClick={select} aria-pressed={active} className={cn('flex min-w-0 flex-col justify-between rounded-2xl bg-navy p-5 text-left text-white shadow-card', active && 'ring-2 ring-brand ring-offset-2')}>
     <span className="flex items-center justify-between text-lg font-black">我的爱车 <ArrowUpRight size={18} /></span>
     <CarIllustration />
-    <span className="text-xs text-blue-100">{year} 年养车花费 · 占全年 {percent(item.share)}</span>
+    <span className="text-xs text-slate-300">{year} 年养车花费 · 占全年 {percent(item.share)}</span>
     <strong className="my-1 block break-all text-3xl font-black">{formatCents(item.amountCents)}</strong>
-    <span className="text-xs text-blue-100">历年累计 {formatCents(item.lifetimeCents)}</span>
+    <span className="text-xs text-slate-300">历年累计 {formatCents(item.lifetimeCents)}</span>
     <span className="mb-2 mt-4 flex h-2 w-full overflow-hidden rounded-full bg-white/15">
-      {item.categories.map((row, i) => <span key={row.label} style={{ width: `${row.share * 100}%`, backgroundColor: segmentColor(row.label, i) }} />)}
+      {item.categories.map(row => <span key={row.label} style={{ width: `${row.share * 100}%`, backgroundColor: segmentColors[row.label] }} />)}
     </span>
-    <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs">{item.categories.map((row, i) => <span key={row.label} className="flex items-center gap-1">
-      <i className="insight-dot" style={{ background: segmentColor(row.label, i) }} />{row.label} {percent(row.share)}
+    <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs">{item.categories.map(row => <span key={row.label} className="flex items-center gap-1">
+      <i className="insight-dot" style={{ background: segmentColors[row.label] }} />{row.label} {percent(row.share)}
     </span>)}</span>
   </button>;
 }
@@ -56,11 +61,11 @@ function SubjectCard({ item, active, select }: { item: Entity; active: boolean; 
   const { formatCents } = usePrivacy();
   const Icon = item.physical ? Box : peopleIcons[item.id as Beneficiary];
   return <button onClick={select} aria-pressed={active} className={cn('flex min-w-0 flex-col justify-between gap-3 rounded-2xl border p-4 text-left shadow-card transition hover:border-brand',
-    active ? 'border-brand bg-indigo-50' : 'border-slate-200 bg-white')}>
+    active ? 'border-brand bg-brand-soft' : 'border-slate-200 bg-white')}>
     <span className="flex items-center gap-2 text-sm font-bold"><Icon size={17} className="shrink-0 text-brand" /><span className="break-all">{item.name}</span></span>
     <strong className="break-all text-lg font-black sm:text-xl">{formatCents(item.amountCents)}</strong>
     <span className="w-full"><span className="mb-2 flex flex-wrap justify-between gap-1 text-xs text-slate-500"><span>{item.transactions.length} 笔</span>{percent(item.share)}</span>
-      <Meter share={item.share} color={item.physical ? '#149d84' : '#4861db'} /></span>
+      <Meter share={item.share} color={item.physical ? chartPalette.slate : chartPalette.pine} /></span>
     <span className="break-all text-xs text-slate-500">累计 {formatCents(item.lifetimeCents)}</span>
   </button>;
 }
@@ -80,22 +85,22 @@ function SubjectDetails({ item, year }: { item: Entity; year: number }) {
       <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,1.8fr)_minmax(280px,1fr)]">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600"><h3>分月消费</h3>
-            <span><i className="insight-dot bg-brand" /> {year}</span><span><i className="insight-dot bg-slate-300" /> {year - 1}</span>点击月份筛选明细</div>
+            <span><i className="insight-dot bg-brand" /> {year}</span><span><i className="insight-dot bg-[var(--chart-graphite)]" /> {year - 1}</span>点击月份筛选明细</div>
           <div className="mt-4 h-64"><ResponsiveContainer width="100%" height="100%">
             <BarChart data={item.series} className="cursor-pointer" onClick={state => { if (state?.activeLabel) setMonth(state.activeLabel === month ? '' : String(state.activeLabel)); }}>
-              <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#e5eaf3" />
+              <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="var(--border-subtle)" />
               <XAxis dataKey="month" interval={0} tick={tick} axisLine={false} tickLine={false} tickFormatter={(key: string) => String(Number(key.slice(-2)))} />
               <YAxis tick={tick} width={54} tickFormatter={moneyTick} axisLine={false} tickLine={false} />
-              <Tooltip formatter={value => formatCents(Number(value))} />
-              <Bar dataKey="amountCents" name={`${year} 年`} fill="#3655d8" maxBarSize={26} radius={[3, 3, 0, 0]} isAnimationActive={false} />
-              <Bar dataKey="previousCents" name={`${year - 1} 年`} fill="#cbd5e1" maxBarSize={26} radius={[3, 3, 0, 0]} isAnimationActive={false} />
+              <Tooltip formatter={value => formatCents(Number(value))} itemStyle={{ color: 'var(--text-secondary)' }} />
+              <Bar dataKey="amountCents" name={`${year} 年`} fill="var(--brand-primary)" maxBarSize={26} radius={[3, 3, 0, 0]} isAnimationActive={false} />
+              <Bar dataKey="previousCents" name={`${year - 1} 年`} fill="var(--chart-graphite)" maxBarSize={26} radius={[3, 3, 0, 0]} isAnimationActive={false} />
             </BarChart>
           </ResponsiveContainer></div>
         </div>
         <div><h3>{year} 年 · {item.id === 'car' ? '养车细分' : '消费分类'}占比</h3>
-          {item.categories.map((row, i) => <div key={row.label} className="mt-4 text-xs">
+          {item.categories.map(row => <div key={row.label} className="mt-4 text-xs">
             <p className="mb-2 flex flex-wrap gap-2"><b>{row.label}</b><b className="ml-auto">{formatCents(row.amountCents)}</b>{percent(row.share)}</p>
-            <Meter share={row.share} color={segmentColor(row.label, i)} />
+            <Meter share={row.share} color={segmentColors[row.label]} />
           </div>)}
           {!item.categories.length && <p className="insight-caption">本年暂无已确认消费。</p>}
         </div>

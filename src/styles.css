@@ -15,7 +15,8 @@
   --brand-primary: theme('colors.brand');
   --brand-hover: theme('colors.brand-hover');
   --brand-soft: theme('colors.brand-soft');
-  --focus-ring: rgba(15, 92, 77, 0.28);
+  --focus-ring: rgba(15, 92, 77, 0.72);
+  --hover-border: rgba(15, 92, 77, 0.24);
   --accent-crimson: theme('colors.rose.700');
   --bg-crimson: theme('colors.rose.50');
   --dot-crimson: theme('colors.rose.500');
@@ -25,10 +26,12 @@
   --accent-emerald: theme('colors.emerald.700');
   --bg-emerald: theme('colors.emerald.50');
   --dot-emerald: theme('colors.emerald.500');
+  --accent-slate-blue: #245A67;
+  --bg-slate-blue: #E8F1F3;
   --accent-neutral: theme('colors.slate.500');
   --bg-neutral: theme('colors.slate.100');
   --chart-neutral: theme('colors.slate.300');
-  --accent-gold: #B89A62;
+  --chart-graphite: #748580;
   font-family: "Inter", "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   font-variant-numeric: tabular-nums;
@@ -50,12 +53,14 @@ button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 ::selection { background: rgba(15, 92, 77, 0.16); }
 
-/* 统一柔和品牌焦点环，消除浏览器原生橙色矩形外框 */
+/* 键盘焦点环与悬停边框分别控制对比度。 */
 :focus { outline: none; }
 :focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+.bg-navy :focus-visible { outline-color: var(--brand-soft); }
+.ring-2.ring-offset-2:focus-visible { outline-offset: 6px; }
 
 .surface {
   background: var(--bg-surface);
@@ -178,7 +183,7 @@ button { cursor: pointer; }
   white-space: nowrap;
   transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
 }
-.wealth-tool:hover { border-color: var(--focus-ring); background: var(--bg-fog); color: var(--brand-primary); }
+.wealth-tool:hover { border-color: var(--hover-border); background: var(--bg-fog); color: var(--brand-primary); }
 .wealth-tool[aria-pressed="true"] {
   background: var(--brand-primary);
   border-color: var(--brand-primary);
@@ -250,9 +255,9 @@ button { cursor: pointer; }
   --status-dot: var(--dot-emerald);
 }
 .repayment-status[data-urgency="watch"] {
-  --status-text: var(--brand-primary);
-  --status-bg: var(--brand-soft);
-  --status-dot: var(--brand-primary);
+  --status-text: var(--accent-slate-blue);
+  --status-bg: var(--bg-slate-blue);
+  --status-dot: var(--accent-slate-blue);
 }
 .today-focus {
   background: linear-gradient(135deg, #FFFFFF 0%, #F4F9F7 100%);
@@ -298,7 +303,7 @@ button { cursor: pointer; }
   .overview-numbers > a:hover .overview-amount { transform: translateY(-1px); }
 }
 .card-snapshot { transition: border-color 180ms ease; }
-.card-snapshot:is(:hover, :focus-within) { border-color: var(--focus-ring); }
+.card-snapshot:is(:hover, :focus-within) { border-color: var(--hover-border); }
 .quiet-cards {
   display: flex;
   width: 100%;
@@ -313,7 +318,7 @@ button { cursor: pointer; }
   font-size: .8125rem;
   font-weight: 500;
 }
-.quiet-cards:is(:hover, :focus-visible) { background: var(--bg-fog); color: var(--brand-primary); border-color: var(--focus-ring); }
+.quiet-cards:is(:hover, :focus-visible) { background: var(--bg-fog); color: var(--brand-primary); border-color: var(--hover-border); }
 
 @keyframes modal-backdrop-in {
   from { opacity: 0; }

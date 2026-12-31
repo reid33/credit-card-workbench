@@ -25,8 +25,12 @@ export function Button({ children, variant = 'primary', className, ...props }: R
 }
 
 const tones = {
-  slate: 'bg-slate-100 text-slate-500', blue: 'bg-brand-soft text-brand', green: 'bg-emerald-50 text-emerald-700',
-  amber: 'bg-amber-50 text-amber-700', red: 'bg-rose-50 text-rose-700', purple: 'bg-slate-100 text-brand',
+  slate: 'bg-slate-100 text-slate-500',
+  blue: 'bg-[var(--bg-slate-blue)] text-[color:var(--accent-slate-blue)]',
+  green: 'bg-emerald-50 text-emerald-700',
+  amber: 'bg-amber-50 text-amber-700',
+  red: 'bg-rose-50 text-rose-700',
+  purple: 'bg-[#F1EFF4] text-[#55476B]',
 };
 
 export function Badge({ children, tone = 'slate' }: { children: ReactNode; tone?: 'slate' | 'blue' | 'green' | 'amber' | 'red' | 'purple' }) {
@@ -82,7 +86,7 @@ export function Modal({ title, onClose, children, wide = false }: { title: strin
 
 export function Money({ cents, muted = false, positive = false }: { cents: number; muted?: boolean; positive?: boolean }) {
   const { formatCents } = usePrivacy();
-  return <span className={cn('font-semibold tabular-nums tracking-tight', muted && 'text-slate-400', positive && cents > 0 && 'text-emerald-700')}>{formatCents(cents)}</span>;
+  return <span className={cn('font-semibold tabular-nums tracking-tight', muted && 'text-slate-500', positive && cents > 0 && 'text-emerald-700')}>{formatCents(cents)}</span>;
 }
 
 export function Progress({ value, color = 'bg-brand' }: { value: number; color?: string }) {
@@ -191,6 +195,6 @@ export function formatTransactionType(type: Transaction['type']): string { retur
 export { AlertTriangle, ArrowDownToLine, ArrowUpRight, BarChart3, BookOpen, CalendarClock, ChevronRight, Database, FileUp, Menu, ReceiptText, Settings2, Tags, feeLabel };
 
 export function CardIdentity({ card }: { card?: Pick<Card, 'bankName' | 'cardName' | 'last4' | 'themeColor'> }) {
-  if (!card) return <span className="text-slate-400">未知卡片</span>;
-  return <div className="flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: card.themeColor }} /><span>{card.bankName} · {card.cardName} <span className="text-slate-400">· {card.last4}</span></span></div>;
+  if (!card) return <span className="text-slate-500">未知卡片</span>;
+  return <div className="flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: card.themeColor }} /><span>{card.bankName} · {card.cardName} <span className="text-slate-500">· {card.last4}</span></span></div>;
 }

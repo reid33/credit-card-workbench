@@ -19,12 +19,12 @@ export function AuditPage() {
     <section className="rounded-2xl bg-navy p-6 text-white shadow-card">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div><h1 className="flex items-center gap-2 text-2xl font-black"><ShieldCheck />账目稽核员</h1>
-          <p className="mt-2 text-xs leading-5 text-sky-100">{date} · 第 {run} 次检查 · 通过数按维度统计，其余按问题逐条统计。</p></div>
+          <p className="mt-2 text-xs leading-5 text-slate-300">{date} · 第 {run} 次检查 · 通过数按维度统计，其余按问题逐条统计。</p></div>
         <Button className="!bg-white !text-ink" onClick={() => { setRun(value => value + 1); notify('已重新全面稽核'); }}><RefreshCw size={16} />重新全面稽核</Button>
       </div>
       <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-white/20 pt-5 sm:grid-cols-4">
         {([['通过项', `${report.passed} / 6`, 'text-emerald-200'], ['警告项', report.warnings, 'text-amber-200'],
-          ['严重差错', report.errors, 'text-red-200'], ['未验证项', report.unverified, 'text-sky-100']] as const).map(([name, value, color]) =>
+          ['严重差错', report.errors, 'text-red-200'], ['未验证项', report.unverified, 'text-brand-soft']] as const).map(([name, value, color]) =>
           <div key={name}><dt className="text-xs font-medium text-white/80">{name}</dt><dd className={cn('mt-1 text-3xl font-black', color)}>{value}</dd></div>)}
       </dl>
     </section>

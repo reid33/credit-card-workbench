@@ -6,7 +6,7 @@ const guides = [
   { icon: Landmark, color: 'bg-indigo-50 text-indigo-700', name: '银行电子账单', steps: ['在银行 App 按账户、月份导出明细。', '分开消费和还款，核对账期与退款。', '按模板整理消费，独立录入对账余额。'], to: '/accounts', link: '银行对账' },
   { icon: Wallet, color: 'bg-blue-50 text-blue-700', name: '支付宝账单 CSV', steps: ['在「我的 → 账单」申请下载交易明细。', '本机解压，保留成功交易与退款。', '将交易对方映射为商户，按付款账户分表。'] },
   { icon: MessageCircle, color: 'bg-emerald-50 text-emerald-700', name: '微信账单 CSV', steps: ['在「服务 → 钱包 → 账单」下载对账单。', '去掉文件说明行，将交易时间转为日期。', '按支付方式核对银行侧重复项，再导入。'] },
-  { icon: ChartNoAxesCombined, color: 'bg-violet-50 text-violet-700', name: '券商 / 理财持仓', steps: ['导出同一截止日的资产和持仓明细。', '核实币种、持仓成本、最新市值及可用资金。', '在持仓页逐项录入，现金绑定对应资金户。'], to: '/assets', link: '登记持仓' },
+  { icon: ChartNoAxesCombined, color: 'bg-brand-soft text-brand', name: '券商 / 理财持仓', steps: ['导出同一截止日的资产和持仓明细。', '核实币种、持仓成本、最新市值及可用资金。', '在持仓页逐项录入，现金绑定对应资金户。'], to: '/assets', link: '登记持仓' },
 ];
 
 export const standardCsv = '\uFEFF日期,账期,商户,金额,类型,分类,来源\r\n2026-12-01,2026-12,虚构晨星咖啡,28.50,消费,餐饮,示例账户\r\n';

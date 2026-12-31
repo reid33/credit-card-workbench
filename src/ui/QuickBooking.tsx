@@ -520,15 +520,15 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
 
       {/* Rule Learning or Work Transfer Preview Card */}
       {!asking && preview && plan && (plan.kind === 'learn_rule' || plan.kind === 'work_transfer') && (
-        <section className="space-y-3 rounded-2xl border border-blue-200 bg-blue-50/70 p-4">
+        <section className="space-y-3 rounded-2xl border border-brand/20 bg-brand-soft/70 p-4">
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-extrabold text-[#152334]">
-              <Sparkles size={16} className="text-[#2157A5]" />
+            <div className="flex items-center gap-2 text-sm font-extrabold text-ink">
+              <Sparkles size={16} className="text-brand" />
               <span>{plan.kind === 'learn_rule' ? '智能规则学习与批量归类预览' : '单位专项划转预览'}</span>
             </div>
             <Badge tone="blue">{plan.source === 'local' ? '本地引擎' : plan.source.toUpperCase()}</Badge>
           </div>
-          <p className="text-sm font-semibold text-[#152334]">{privateText(plan.summary)}</p>
+          <p className="text-sm font-semibold text-ink">{privateText(plan.summary)}</p>
           <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
             <input type="checkbox" checked={overrideManual} disabled={locked} onChange={e => setOverrideManual(e.target.checked)} />
             覆盖人工确认（含已划入单位垫付的记录）

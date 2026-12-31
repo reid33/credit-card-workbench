@@ -241,8 +241,8 @@ function Trends({ facts }: { facts: FinancialFacts }) {
       </div>
       <div className="my-4 flex flex-wrap gap-4 text-xs font-medium text-slate-600">
         <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-brand" />真实收入</span>
-        <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-slate-300" />家庭净消费</span>
-        <span><i className="mr-1 inline-block h-0.5 w-3.5 align-middle bg-[var(--accent-gold)]" />净结余</span>
+        <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-[var(--chart-graphite)]" />家庭净消费</span>
+        <span><i className="mr-1 inline-block h-0.5 w-3.5 align-middle bg-[var(--accent-amber)]" />净结余</span>
       </div>
       <div className="h-60 w-full">
         <ResponsiveContainer width="100%" height="100%">
@@ -253,8 +253,8 @@ function Trends({ facts }: { facts: FinancialFacts }) {
             <Tooltip formatter={(value: number) => formatCents(value)} cursor={{ fill: 'var(--bg-fog)' }}
               contentStyle={{ borderRadius: 12, border: '1px solid var(--border-subtle)', boxShadow: 'var(--shadow-card)' }} itemStyle={{ color: 'var(--text-secondary)' }} />
             <Bar dataKey="income" name="真实收入" fill="var(--brand-primary)" radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
-            <Bar dataKey="expense" name="家庭净消费" fill="var(--chart-neutral)" radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
-            <Line type="monotone" dataKey="surplus" name="净结余" stroke="var(--accent-gold)" strokeWidth={2.2} dot={false} isAnimationActive={false} />
+            <Bar dataKey="expense" name="家庭净消费" fill="var(--chart-graphite)" radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
+            <Line type="monotone" dataKey="surplus" name="净结余" stroke="var(--accent-amber)" strokeWidth={2.2} dot={false} isAnimationActive={false} />
           </ComposedChart>
         </ResponsiveContainer>
       </div>
@@ -273,7 +273,7 @@ function Trends({ facts }: { facts: FinancialFacts }) {
             <span className="tabular-nums">{formatCents(row.amountCents)}</span>
           </div>
           <div className="mt-1.5 h-2 rounded-full bg-slate-100">
-            <div className={cn('h-full rounded-full transition-all', row.physical ? 'bg-[var(--accent-gold)]' : 'bg-brand')}
+            <div className={cn('h-full rounded-full transition-all', row.physical ? 'bg-amber-700' : 'bg-brand')}
               style={{ width: `${100 * row.amountCents / max}%` }} />
           </div>
         </Link>)}

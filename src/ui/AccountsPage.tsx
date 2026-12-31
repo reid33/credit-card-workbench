@@ -7,7 +7,7 @@ import {
   parseMoneyToCents, periodMonths, reconcileAccount, summarizeWorkLedger, TRANSFER_KINDS, validateBankDocuments, WORK_ACCOUNT,
   type AccountTransfer, type BankAccount, type IncomeRecord, type LedgerData,
 } from '../domain';
-import { percent, tick } from './analyticsCharts';
+import { chartPalette, percent, tick } from './analyticsCharts';
 import { usePrivacy } from './privacy';
 import { Badge, Button, CardSurface, cn, EmptyState, Field, inputClass, Modal, Progress } from './components';
 import { useLedger } from './context';
@@ -73,7 +73,7 @@ function AccountDialog({ action, accountId, paymentId, close }: { action: Action
         <Field label="账户别名"><input className={inputClass} name="alias" placeholder="例如：星海工资卡" required /></Field>
         <Field label="尾号（4 位）"><input className={inputClass} name="last4" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} required /></Field>
         <Field label="账户类型"><select className={inputClass} name="type">{options(ACCOUNT_TYPES)}</select></Field>
-        <Field label="主题色"><input type="color" className="h-9 w-16" defaultValue="#3655d8" name="color" /></Field>
+        <Field label="主题色"><input type="color" className="h-9 w-16" defaultValue={chartPalette.slate} name="color" /></Field>
       </div> : <>
         {action === 'transfer' && !payment && <Field label="业务类型"><select className={inputClass} value={kind} onChange={e => setKind(e.target.value as typeof kind)}>{options(TRANSFER_KINDS)}</select></Field>}
         <Field label={snapshot ? '对账账户' : action === 'income' || work ? '收款账户' : '转出账户'}>
@@ -148,9 +148,14 @@ function CashFlowCharts() {
           <Progress value={report.incomeCents ? 100 * (row.amountCents / report.incomeCents) : 0} /></div>)}
       </div>
       <div className="min-w-0"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">月度收支对比</h3>
-        <div className="flex flex-wrap gap-3 text-xs font-bold"><span className="text-emerald-700">■ 收入</span><span className="text-slate-600">■ 消费</span><span className="text-brand">■ 结余</span><span className="text-violet-700">━ 储蓄率</span></div></div>
+        <div className="flex flex-wrap gap-3 text-xs font-bold text-slate-600">
+          <span><span className="text-brand">■</span> 收入</span>
+          <span><span className="text-[color:var(--chart-graphite)]">■</span> 消费</span>
+          <span><span className="text-amber-700">■</span> 结余</span>
+          <span><span style={{ color: chartPalette.slate }}>━</span> 储蓄率</span>
+        </div></div>
         <div className="mt-3 h-60"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={series}>
-          <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="#e5eaf3" />
+          <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="var(--border-subtle)" />
           <XAxis dataKey="month" tick={tick} tickFormatter={(key: string) => key.slice(2).replace('-', '/')} axisLine={false} tickLine={false} />
           <YAxis width={58} tick={tick} tickFormatter={moneyTick} axisLine={false} tickLine={false} />
           <YAxis width={45} yAxisId="rate" orientation="right" tick={tick} tickFormatter={value => `${value}%`} axisLine={false} tickLine={false} />
@@ -158,8 +163,10 @@ function CashFlowCharts() {
             const point: typeof series[number] | undefined = payload?.[0]?.payload;
             return active && point ? <div className="insight-tooltip"><b>{point.month}</b>收入 {formatCents(point.incomeCents)}<br />消费 {formatCents(point.expenseCents)}<br />结余 {formatCents(point.surplusCents)}<br />储蓄率 {rate(point.savingsRate)}</div> : null;
           }} />
-          <Bar dataKey="incomeCents" fill="var(--accent-emerald)" isAnimationActive={false} /><Bar dataKey="expenseCents" fill="#91a2b4" isAnimationActive={false} />
-          <Bar dataKey="surplusCents" fill="var(--brand-primary)" isAnimationActive={false} /><Line yAxisId="rate" dataKey="ratePercent" stroke="#796f99" strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
+          <Bar dataKey="incomeCents" fill="var(--brand-primary)" isAnimationActive={false} />
+          <Bar dataKey="expenseCents" fill="var(--chart-graphite)" isAnimationActive={false} />
+          <Bar dataKey="surplusCents" fill="var(--accent-amber)" isAnimationActive={false} />
+          <Line yAxisId="rate" dataKey="ratePercent" stroke={chartPalette.slate} strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
         </ComposedChart></ResponsiveContainer></div>
       </div>
     </div>

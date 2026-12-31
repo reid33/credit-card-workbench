@@ -112,7 +112,7 @@ export function CardRewards() {
       action={<Button onClick={() => setDialog({ kind: 'pool' })}>新增积分池</Button>} />
     <dl className="grid gap-3 rounded-2xl bg-navy p-5 text-white sm:grid-cols-3">
       {([['常用总估值', 'totalCents'], ['当前可兑现', 'redeemableCents'], ['30 天预计过期损失', 'expiringLossCents']] as const).map(([label, key]) =>
-        <div key={key}><dt className="text-xs text-indigo-100">{label}</dt><dd className={cn('mt-1 break-all text-2xl font-black', key === 'expiringLossCents' && 'text-amber-200')}>{formatCents(sumCents(pools.map(row => row[key])))}</dd></div>)}
+        <div key={key}><dt className="text-xs text-slate-300">{label}</dt><dd className={cn('mt-1 break-all text-2xl font-black', key === 'expiringLossCents' && 'text-amber-200')}>{formatCents(sumCents(pools.map(row => row[key])))}</dd></div>)}
     </dl>
     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
       {pools.map(({ item, availablePoints, totalCents, redeemableCents, atRiskPoints, expiringLossCents }) => <div key={item.id} {...focus(params.get('pool') === item.id)}>

@@ -32,7 +32,7 @@ const saveError = (reason: unknown) => reason instanceof Error ? `保存失败�
 function cardName(data: LedgerData, id: string) { const card = data.cards.find((item) => item.id === id); return card ? `${card.bankName} · ${card.cardName} · ${card.last4}` : '未知卡片'; }
 
 interface CardFormState { bankName: string; cardName: string; last4: string; creditLimit: string; billingDay: string; dueDay: string; annualFeeMonth: string; waiverRuleText: string; tags: string; themeColor: string; }
-const blankCard: CardFormState = { bankName: '', cardName: '', last4: '', creditLimit: '20000', billingDay: '', dueDay: '', annualFeeMonth: '', waiverRuleText: '', tags: '', themeColor: '#3655d8' };
+const blankCard: CardFormState = { bankName: '', cardName: '', last4: '', creditLimit: '20000', billingDay: '', dueDay: '', annualFeeMonth: '', waiverRuleText: '', tags: '', themeColor: '#0F5C4D' };
 
 function CardForm({ initial, onSave, onClose }: { initial?: Card; onSave: (state: CardFormState) => void; onClose: () => void }) {
   const [form, setForm] = useState<CardFormState>(initial ? { bankName: initial.bankName, cardName: initial.cardName, last4: initial.last4, creditLimit: String(initial.creditLimitCents / 100), billingDay: String(initial.billingDay ?? ''), dueDay: String(initial.dueDay ?? ''), annualFeeMonth: String(initial.annualFeeMonth ?? ''), waiverRuleText: initial.waiverRuleText ?? '', tags: initial.tags.join(', '), themeColor: initial.themeColor } : blankCard);
@@ -518,7 +518,7 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
     </CardSurface>
     <CardSurface className="overflow-hidden !p-0">
       <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-100 px-4 py-4">
-        <p className="text-sm font-extrabold">流水明细 <span className="ml-1 text-slate-400">{filtered.length} 笔</span></p>
+        <p className="text-sm font-extrabold">流水明细 <span className="ml-1 text-slate-500">{filtered.length} 笔</span></p>
         <p className="text-xs text-slate-500">重复只提示，不会自动丢弃</p>
       </div>
       {filtered.length ? <table className="ledger-table w-full text-left text-sm">
@@ -1064,14 +1064,14 @@ export function ImportPage() {
         <p className="font-bold">以下摘要将同步为正式账单，已导入的流水无需重复勾选。</p>
         {summaries.map((summary, index) => <p key={index}>{summary.period}{summary.last4 && ` · 尾号 ${summary.last4}`} · 应还 {formatCents(summary.balanceCents)} · {summary.dueDate ? `到期 ${summary.dueDate}` : '按卡片账期推算到期日'}</p>)}
       </div>}
-      {parsedRows.length > 0 && <TableWrap><table className="w-full min-w-[850px] text-left text-sm"><thead className="border-b border-slate-100 text-xs text-slate-400"><tr>
+      {parsedRows.length > 0 && <TableWrap><table className="w-full min-w-[850px] text-left text-sm"><thead className="border-b border-slate-100 text-xs text-slate-500"><tr>
         {['保留', '日期 / 账期', '商户', '金额', '类型', '分类', '导入后状态'].map(label => <th key={label} className="pb-3">{label}</th>)}</tr></thead>
         <tbody className="divide-y divide-slate-100">{parsedRows.map((row, index) => {
           const duplicate = duplicateIndexes.has(index);
           const keep = duplicatePolicy[index] ?? !duplicate;
           return <tr key={`${row.transactionDate}-${index}`} className={cn(duplicate && 'bg-amber-50')}>
             <td className="py-3"><input type="checkbox" checked={keep} onChange={e => setDuplicatePolicy(old => ({ ...old, [index]: e.target.checked }))} /></td>
-            <td className="py-3"><p className="font-bold">{row.transactionDate}</p><p className="text-xs text-slate-400">{row.statementPeriod}</p></td>
+            <td className="py-3"><p className="font-bold">{row.transactionDate}</p><p className="text-xs text-slate-500">{row.statementPeriod}</p></td>
             <td className="py-3 font-bold">{row.merchant}{duplicate && <Badge tone="amber">疑似重复</Badge>}</td><td className="py-3"><Money cents={row.amountCents} /></td>
             <td className="py-3">{formatTransactionType(row.type)}</td><td className="py-3">{row.category}</td><td className="py-3"><StatusBadge status={importedReviewStatus(row, data.settings)} /></td>
           </tr>;
@@ -1083,7 +1083,7 @@ export function ImportPage() {
         return <div key={batch.id} id={`batch-${batch.id}`} className={cn('flex flex-wrap items-center gap-3 rounded-xl p-3',
           highlighted ? 'bg-amber-50 ring-1 ring-amber-300' : 'bg-slate-50')}>
           {highlighted && <Badge tone="amber">商户缺失</Badge>}
-          <div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{batch.sourceName}</p><p className="text-xs text-slate-400">{new Date(batch.createdAt).toLocaleString('zh-CN')} · {batch.transactionIds.length} 笔 · 指纹 {batch.fingerprint}</p></div>
+          <div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{batch.sourceName}</p><p className="text-xs text-slate-500">{new Date(batch.createdAt).toLocaleString('zh-CN')} · {batch.transactionIds.length} 笔 · 指纹 {batch.fingerprint}</p></div>
           <Badge tone={batch.status === 'active' ? 'blue' : 'slate'}>{batch.status === 'active' ? '生效中' : '已撤销'}</Badge>
           {batch.status === 'active' && (deps.rollbackBlocker ? <p className="text-xs font-bold text-amber-800">{deps.rollbackBlocker}</p>
             : <Button variant="danger" className="text-xs" onClick={() => void revoke(batch.id)} disabled={!deps.canRevoke}><Trash2 size={14} />整批撤销</Button>)}

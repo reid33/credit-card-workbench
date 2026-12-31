@@ -181,6 +181,25 @@ describe('DashboardPage', () => {
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('待银行确认'));
   });
 
+  it('keeps original, imported and snapshot amounts separate in the quick confirmation form', async () => {
+    const purchase = { ...projectedOnly.transactions[0], amountCents: 10000 };
+    const { saved } = await renderDashboard({ ...projectedOnly, transactions: [purchase,
+      { ...purchase, id: 'imported', type: 'repayment', transactionDate: '2026-12-18', amountCents: 4000 }] });
+    await click('核对账单', focus());
+    expect(dialog().querySelector<HTMLInputElement>('[name="balance"]')?.value).toBe('100.00');
+    expect(dialog().querySelector<HTMLInputElement>('[name="amount"]')?.value).toBe('60.00');
+    expect(dialog().textContent).toContain('已抵扣导入还款 ¥40.00');
+    await fill('remaining', '55');
+    expect(dialog().querySelector<HTMLButtonElement>('[type="submit"]')!.disabled).toBe(true);
+    await fill('balanceAsOf', '2026-12-28');
+    await fill('amount', '20');
+    expect(dialog().textContent).toContain('登记后剩余待还 ¥35.00');
+    await click('确认建档并登记', dialog());
+    expect(saved[0].statements).toMatchObject([{ statementBalanceCents: 10000, deductedRepaymentCents: 4000,
+      remainingAmountAsOfCents: 5500, balanceAsOf: '2026-12-28' }]);
+    expect(numbers().textContent).toContain('正式 ¥35.00');
+  });
+
   it('offers import in an empty ledger and avoids an all-clear when a bank source is stale', async () => {
     await renderDashboard(emptyLedger());
     expect(focus().textContent).toContain('导入第一份账单');

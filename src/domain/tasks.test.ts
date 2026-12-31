@@ -97,7 +97,7 @@ describe('annual fee policy and headline', () => {
     const data: LedgerData = { ...EMPTY_LEDGER, cards: [updated], statements: [{ ...statement, cardId: card.id, dueDate: today }],
       transactions: [{ ...DEMO_DATA.transactions[0], cardId: card.id, type: 'annual_fee', transactionDate: today, amountCents: 58000 }] };
     expect(resolveAnnualFeePolicy(updated)).toBe(annualFeePolicy);
-    expect(ids(data)).toEqual([`due:${statement.id}`]);
+    expect(ids(data)).toEqual([`due:${statement.id}`, `annual_fee:${card.id}`]);
     expect(annualCardValues(data, '2026', today)[0]).toMatchObject({ waiverGap: null, waiverDifficulty: 0, netCostCents: 58000 });
   });
 });
@@ -114,13 +114,14 @@ describe('unified task queue', () => {
   });
 
   it('distinguishes day zero, day seven, partial debt and a declared vs confirmed payoff', () => {
-    const due = (dueDate: string) => generateTasks({ ...EMPTY_LEDGER, statements: [{ ...statement, dueDate }] }, today);
+    const cards = [{ ...DEMO_DATA.cards[1], annualFeePolicy: 'lifetime_free' as const }];
+    const due = (dueDate: string) => generateTasks({ ...EMPTY_LEDGER, cards, statements: [{ ...statement, dueDate }] }, today);
     expect(due('2026-12-28')[0].priority).toBe('P0');
     expect(due(today)[0].priority).toBe('P1');
     expect(due('2027-01-05')[0].priority).toBe('P1');
     expect(due('2027-01-06')).toEqual([]);
     const payment = { ...DEMO_DATA.repayments[0], cardId: statement.cardId, statementId: statement.id, paidDate: today, amountCents: 470000 };
-    const data = { ...EMPTY_LEDGER, statements: [statement], repayments: [payment] };
+    const data = { ...EMPTY_LEDGER, cards, statements: [statement], repayments: [payment] };
     expect(ids(data)).toEqual(['confirm:st-02']);
     expect(ids({ ...data, repayments: [{ ...payment, evidenceType: 'bank_confirmed' }] })).toEqual([]);
     expect(generateTasks({ ...data, repayments: [{ ...payment, amountCents: 469999 }] }, today)[0].amountCents).toBe(1);

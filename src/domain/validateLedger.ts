@@ -90,6 +90,8 @@ function validateStatements(data: LedgerData, today: string) {
   for (const row of data.statements) {
     if (!cards.has(row.cardId)) throw new Error('账单关联的信用卡不存在');
     checkCents(row.statementBalanceCents);
+    if (row.deductedRepaymentCents !== undefined && (checkCents(row.deductedRepaymentCents) < 0
+      || row.deductedRepaymentCents > row.statementBalanceCents)) throw new Error('账单导入还款抵扣金额无效');
     checkCents(row.minimumPaymentCents);
     if (row.remainingAmountAsOfCents !== undefined) checkCents(row.remainingAmountAsOfCents);
     if (!validDate(row.dueDate) || !validDate(`${row.statementPeriod}-01`)
@@ -168,6 +170,9 @@ function validateWork(data: LedgerData) {
     if (item.type !== 'reimbursement_in' || !expense || expense.workBookId !== book || expense.status !== 'reimbursed'
       || item.amountCents !== expense.amountCents || settled.has(item.expenseKey)) throw new Error('报销关联无效或重复');
     settled.add(item.expenseKey);
+  }
+  for (const expense of expenses.values()) {
+    if (expense.status === 'reimbursed' && !settled.has(expense.key)) throw new Error('已报销支出缺少对应的报销入账单');
   }
 }
 

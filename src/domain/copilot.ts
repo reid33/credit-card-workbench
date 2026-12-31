@@ -1,7 +1,7 @@
 import {
   advisorQuestionInContext, answerLocalQuestion, buildLedgerBriefForAi, localAnswerFromBrief, restoreAdvisorRefs,
 } from './aiBrief';
-import { saveCategoryRule } from './categoryLearner';
+import { matchCategoryRule, planCategoryRule, previewBackfill } from './categoryLearner';
 import { analyzeEntities, physicalSubjects } from './entities';
 import { buildFinancialProfile } from './financialProfile';
 import { callGemini, DEFAULT_GEMINI_MODEL, GeminiRequestError, type GeminiErrorKind } from './geminiClient';
@@ -132,10 +132,10 @@ function advisorMessages(data: LedgerData, context: ReturnType<typeof buildFinan
   for (const row of data.accountTransfers ?? []) hide(row.note);
   for (const row of data.subjects ?? []) hide(row.name);
   for (const row of data.assets ?? []) { hide(row.name); hide(row.platform); hide(row.note); }
-  // The full profile numbers active cards only. Archived names still need masking in follow-ups.
+  // The profile appends archived debt risks after active cards. Their names are already masked above.
   const cards = 'profile' in context ? data.cards.filter(card => card.status === 'active') : data.cards;
   Object.entries(context.cardRefMap).forEach(([ref, name], index) => {
-    hide(name, ref); hide(cards[index].cardName, ref); hide(cards[index].last4, ref);
+    hide(name, ref); hide(cards[index]?.cardName, ref); hide(cards[index]?.last4, ref);
   });
   if ('workRefMap' in context) {
     for (const [ref, name] of Object.entries(context.workRefMap)) hide(name, ref);
@@ -257,12 +257,10 @@ const CATEGORY_SYNONYMS: Array<[RegExp, Category]> = [
   [/家庭人情|人情|送礼|礼金|红包/, '家庭人情'],
 ];
 
-function matchTransactionsByKeyword(data: LedgerData, pattern: string): string[] {
-  const needle = pattern.trim().toLowerCase();
-  if (!needle) return [];
-  return data.transactions
-    .filter(tx => tx.type === 'expense' && `${tx.merchant} ${tx.note ?? ''}`.toLowerCase().includes(needle))
-    .map(tx => tx.id);
+function matchTransactionsByKeyword(data: LedgerData, pattern: string, includeNotes = false): string[] {
+  const keyword = { id: 'preview', matchType: 'keyword' as const, pattern, hitCount: 0, createdAt: '' };
+  return data.transactions.filter(tx => tx.type === 'expense' && matchCategoryRule(
+    includeNotes ? `${tx.merchant} ${tx.note ?? ''}` : tx.merchant, [keyword])).map(tx => tx.id);
 }
 
 function extractKeyword(input: string): string {
@@ -298,6 +296,21 @@ function detectSubject(data: LedgerData, text: string): string | undefined {
   return match?.id;
 }
 
+type RulePlan = Extract<CopilotPlan, { kind: 'learn_rule' }>;
+
+function learningPlan(data: LedgerData, source: RulePlan['source'], pattern: string,
+  fields: Pick<RulePlan, 'category' | 'beneficiary' | 'spendingNature' | 'subjectId'>): RulePlan {
+  const { category, beneficiary, spendingNature, subjectId } = fields;
+  const parts: string[] = [];
+  if (category) parts.push(`分类「${category}」`);
+  if (beneficiary) parts.push(`人物「${BENEFICIARY_LABELS[beneficiary]}」`);
+  if (spendingNature) parts.push(`性质「${NATURE_LABELS[spendingNature]}」`);
+  if (subjectId) parts.push(`主体「${physicalSubjects(data).find(s => s.id === subjectId)?.name ?? subjectId}」`);
+  if (!parts.length) throw new Error('请指定要学习的分类、人物、性质或主体');
+  return { kind: 'learn_rule', source, pattern, ...fields, matchedIds: matchTransactionsByKeyword(data, pattern),
+    summary: `学习关键词规则「${pattern}」→ ${parts.join(' + ')}` };
+}
+
 export function parseLocalCopilot(input: string, data: LedgerData, today: string): CopilotPlan {
   const trimmed = input.trim();
   const year = Number(today.slice(0, 4));
@@ -306,12 +319,12 @@ export function parseLocalCopilot(input: string, data: LedgerData, today: string
   if (/划入|划到|转入|计入/.test(trimmed) && /单位|外单位|专项账本|垫付/.test(trimmed)) {
     const books = listWorkBooks(data);
     const targetBook = books.find(b => trimmed.includes(b.name))
-      ?? (/外单位/.test(trimmed) ? books.find(b => b.kind === 'external') : undefined)
-      ?? books[0];
+      ?? (/外单位/.test(trimmed) ? books.find(b => b.kind === 'external')
+        : /本单位/.test(trimmed) ? books.find(b => b.kind === 'internal') : undefined);
+    if (!targetBook) throw new Error('未找到对应单位账本，请写明现有账本名称');
     const pattern = extractKeyword(trimmed);
-    const matchedIds = pattern ? matchTransactionsByKeyword(data, pattern) : [];
-    const bookId = targetBook?.id ?? DEFAULT_WORK_BOOK_ID;
-    const bookName = targetBook?.name ?? '本单位专项账本';
+    const matchedIds = pattern ? matchTransactionsByKeyword(data, pattern, true) : [];
+    const { id: bookId, name: bookName } = targetBook;
     return {
       kind: 'work_transfer',
       source: 'local',
@@ -320,7 +333,7 @@ export function parseLocalCopilot(input: string, data: LedgerData, today: string
       workBookName: bookName,
       matchedIds,
       summary: pattern
-        ? `将匹配「${pattern}」的 ${matchedIds.length} 笔消费划入【${bookName}】（自动剔除个人消费统计）`
+        ? `将「${pattern}」消费划入【${bookName}】（自动剔除个人消费统计）`
         : `未识别出要划入【${bookName}】的商户关键词，请写明例如“把办公用品划入${bookName}”`,
     };
   }
@@ -328,31 +341,14 @@ export function parseLocalCopilot(input: string, data: LedgerData, today: string
   // 2. Rule learning & batch categorization intent: "所有亲密付的，都算在老婆头上"
   if (/所有|全部|以后|凡是|算在|算到|归到|归为|算作|头上|名下/.test(trimmed) && !/\d+(?:\.\d+)?\s*(?:元|块|万)/.test(trimmed)) {
     const pattern = extractKeyword(trimmed);
-    const beneficiary = detectBeneficiary(trimmed);
-    const spendingNature = detectNature(trimmed);
-    const category = detectCategory(trimmed);
-    const subjectId = detectSubject(data, trimmed);
+    // Merchant vocabulary (e.g. 咖啡、超市) is not an instruction to teach a category.
+    const target = trimmed.slice(trimmed.indexOf(pattern) + pattern.length);
+    const beneficiary = detectBeneficiary(target);
+    const spendingNature = detectNature(target);
+    const category = detectCategory(target);
+    const subjectId = detectSubject(data, target);
     if (pattern && (beneficiary || spendingNature || category || subjectId)) {
-      const matchedIds = matchTransactionsByKeyword(data, pattern);
-      const parts: string[] = [];
-      if (category) parts.push(`分类「${category}」`);
-      if (beneficiary) parts.push(`人物「${BENEFICIARY_LABELS[beneficiary]}」`);
-      if (spendingNature) parts.push(`性质「${NATURE_LABELS[spendingNature]}」`);
-      if (subjectId) {
-        const subName = physicalSubjects(data).find(s => s.id === subjectId)?.name ?? subjectId;
-        parts.push(`主体「${subName}」`);
-      }
-      return {
-        kind: 'learn_rule',
-        source: 'local',
-        pattern,
-        category,
-        beneficiary,
-        spendingNature,
-        subjectId,
-        matchedIds,
-        summary: `新增关键词学习规则「${pattern}」→ ${parts.join(' + ')}，并同步回溯更新历史 ${matchedIds.length} 笔流水`,
-      };
+      return learningPlan(data, 'local', pattern, { category, beneficiary, spendingNature, subjectId });
     }
   }
 
@@ -446,109 +442,55 @@ export async function parseCopilotCommand(
     `脱敏指令：${instruction}`,
   ].join('\n');
 
+  let parsed;
   try {
     const text = provider === 'gemini' ? await callGemini(config, [{ role: 'user', content: prompt }])
       : await requestOllama(config, { prompt, format: 'json' });
-    const parsed = JSON.parse(text.trim());
-    const pattern = parsed?.pattern === 'keyword-1' || parsed?.pattern === keyword ? keyword : '';
-    if (parsed?.kind === 'learn_rule' && pattern) {
-      const matchedIds = matchTransactionsByKeyword(data, pattern);
-      const category = CATEGORIES.includes(parsed.category) ? (parsed.category as Category) : undefined;
-      const beneficiary = Object.prototype.hasOwnProperty.call(BENEFICIARY_LABELS, parsed.beneficiary)
-        ? (parsed.beneficiary as Beneficiary)
-        : undefined;
-      const spendingNature = Object.prototype.hasOwnProperty.call(NATURE_LABELS, parsed.spendingNature)
-        ? (parsed.spendingNature as SpendingNature)
-        : undefined;
-      const subjectId = parsed.subjectId === 'car' ? 'car' : undefined;
-      const parts: string[] = [];
-      if (category) parts.push(`分类「${category}」`);
-      if (beneficiary) parts.push(`人物「${BENEFICIARY_LABELS[beneficiary]}」`);
-      if (spendingNature) parts.push(`性质「${NATURE_LABELS[spendingNature]}」`);
-      if (subjectId) parts.push(`主体「${physicalSubjects(data).find(s => s.id === subjectId)?.name ?? subjectId}」`);
-      return {
-        kind: 'learn_rule',
-        source: provider,
-        pattern,
-        category,
-        beneficiary,
-        spendingNature,
-        subjectId,
-        matchedIds,
-        summary: `AI 解析：新增关键词规则「${pattern}」→ ${parts.join(' + ')}，并回溯更新历史 ${matchedIds.length} 笔流水`,
-      };
-    }
-    if (parsed?.kind === 'work_transfer' && pattern) {
-      const book = books.find(b => b.ref === parsed.workBookId)?.book;
-      if (!book) return parseLocalCopilot(input, data, today);
-      const matchedIds = matchTransactionsByKeyword(data, pattern);
-      return {
-        kind: 'work_transfer',
-        source: provider,
-        pattern,
-        workBookId: book.id,
-        workBookName: book.name,
-        matchedIds,
-        summary: `AI 解析：将匹配「${pattern}」的 ${matchedIds.length} 笔消费划入【${book.name}】`,
-      };
-    }
-    if (parsed?.kind === 'query') {
-      return { ...parseLocalCopilot(`${input}？`, data, today), source: provider };
-    }
-    if (parsed?.kind !== 'booking') return parseLocalCopilot(input, data, today);
-    return { kind: 'booking', source: provider, drafts: parseSpokenEntries(input, data, today) };
+    parsed = JSON.parse(text.trim());
   } catch {
     return parseLocalCopilot(input, data, today);
   }
+  const pattern = parsed?.pattern === 'keyword-1' || parsed?.pattern === keyword ? keyword : '';
+  if (parsed?.kind === 'work_transfer') {
+    const book = books.find(b => b.ref === parsed.workBookId)?.book;
+    if (!book) throw new Error('AI 返回的单位账本不存在，请选择真实存在的账本');
+    if (!pattern) throw new Error('未识别出商户关键词，请重新指定');
+    return { kind: 'work_transfer', source: provider, pattern, workBookId: book.id, workBookName: book.name,
+      matchedIds: matchTransactionsByKeyword(data, pattern, true), summary: `AI 解析：将「${pattern}」消费划入【${book.name}】` };
+  }
+  if (parsed?.kind === 'learn_rule' && pattern) {
+    return learningPlan(data, provider, pattern, {
+      category: CATEGORIES.includes(parsed.category) ? parsed.category : undefined,
+      beneficiary: Object.prototype.hasOwnProperty.call(BENEFICIARY_LABELS, parsed.beneficiary) ? parsed.beneficiary : undefined,
+      spendingNature: Object.prototype.hasOwnProperty.call(NATURE_LABELS, parsed.spendingNature) ? parsed.spendingNature : undefined,
+      subjectId: parsed.subjectId === 'car' ? 'car' : undefined,
+    });
+  }
+  if (parsed?.kind === 'query') return { ...parseLocalCopilot(`${input}？`, data, today), source: provider };
+  if (parsed?.kind !== 'booking') return parseLocalCopilot(input, data, today);
+  return { kind: 'booking', source: provider, drafts: parseSpokenEntries(input, data, today) };
 }
 
-export function applyCopilotPlan(data: LedgerData, plan: CopilotPlan, today: string): { next: LedgerData; message: string } {
-  if (plan.kind === 'learn_rule') {
-    const matched = data.transactions.filter(t => plan.matchedIds.includes(t.id));
-    const fallbackCategory: Category = plan.category ?? matched[0]?.category ?? '其他';
-    const ruleId = `rule-copilot-${Date.now().toString(36)}`;
-    // Learn rule via existing learner engine
-    const saved = saveCategoryRule(data, {
-      id: ruleId,
-      pattern: plan.pattern,
-      matchType: 'keyword',
-      category: fallbackCategory,
-      spendingNature: plan.spendingNature,
-      beneficiary: plan.beneficiary,
-      subjectId: plan.subjectId,
-      createdAt: `${today}T12:00:00.000Z`,
-    }, false);
-    const savedRule = (saved.categoryRules ?? []).find(r => r.matchType === 'keyword' && r.pattern.toLowerCase() === plan.pattern.toLowerCase());
-    const effectiveRuleId = savedRule?.id ?? ruleId;
-    let updatedCount = 0;
-    const transactions = saved.transactions.map(tx => {
-      if (!plan.matchedIds.includes(tx.id)) return tx;
-      updatedCount++;
-      return {
-        ...tx,
-        ...(plan.category ? { category: plan.category, categoryConfidence: 'confirmed' as const } : {}),
-        ...(plan.beneficiary ? { beneficiary: plan.beneficiary } : {}),
-        ...(plan.spendingNature ? { spendingNature: plan.spendingNature } : {}),
-        ...(plan.subjectId ? { subjectId: plan.subjectId } : {}),
-      };
-    });
-    const categoryRules = (saved.categoryRules ?? []).map(r =>
-      r.id === effectiveRuleId ? { ...r, hitCount: r.hitCount + updatedCount } : r,
-    );
-    return {
-      next: { ...saved, transactions, categoryRules },
-      message: `已保存学习规则「${plan.pattern}」，并同步更新 ${updatedCount} 笔历史流水`,
-    };
-  }
+type EditPlan = Extract<CopilotPlan, { kind: 'learn_rule' | 'work_transfer' }>;
+
+export function previewCopilotPlan(data: LedgerData, plan: EditPlan, today: string, overrideManual = false, ruleId = 'preview:copilot') {
+  const limitTo = new Set(plan.matchedIds);
   if (plan.kind === 'work_transfer') {
-    let next = data;
-    for (const id of plan.matchedIds) {
-      next = setWorkAdvance(next, id, true, plan.workBookId);
-    }
-    return {
-      next,
-      message: `已将 ${plan.matchedIds.length} 笔消费划入【${plan.workBookName}】，已自动剔除出个人消费统计`,
-    };
+    return { next: data, ...previewBackfill(data.transactions, row => limitTo.has(row.id),
+      row => !row.isWorkAdvance || (row.workBookId ?? DEFAULT_WORK_BOOK_ID) !== plan.workBookId, overrideManual) };
   }
-  return { next: data, message: '无需修改数据' };
+  return planCategoryRule(data, { id: ruleId, pattern: plan.pattern, matchType: 'keyword', createdAt: `${today}T12:00:00.000Z`,
+    category: plan.category, spendingNature: plan.spendingNature, beneficiary: plan.beneficiary, subjectId: plan.subjectId },
+  { backfill: true, all: true, overrideManual, limitTo });
+}
+
+export function applyCopilotPlan(data: LedgerData, plan: CopilotPlan, today: string, overrideManual = false) {
+  if (plan.kind !== 'learn_rule' && plan.kind !== 'work_transfer') return { next: data, message: '无需修改数据' };
+  const { next, changedIds } = previewCopilotPlan(data, plan, today, overrideManual, `rule-copilot-${crypto.randomUUID()}`);
+  if (plan.kind === 'learn_rule') {
+    return { next, message: `已保存学习规则「${plan.pattern}」，并同步更新 ${changedIds.length} 笔历史流水` };
+  }
+  if (!listWorkBooks(data).some(book => book.id === plan.workBookId)) throw new Error('所选单位账本不存在');
+  const moved = changedIds.reduce((ledger, id) => setWorkAdvance(ledger, id, true, plan.workBookId), data);
+  return { next: moved, message: `已将 ${changedIds.length} 笔消费划入【${plan.workBookName}】，已自动剔除出个人消费统计` };
 }

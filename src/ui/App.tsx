@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState } fro
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import { domLayout, LayoutGroup, LazyMotion, m, MotionConfig } from 'motion/react';
 import { conflictMessage, IndexedDbRepository, resetLocalDiskProbe, subscribeLocalDiskRevision, type StorageMode } from '../storage';
-import { generateTasks, type LedgerData } from '../domain';
+import { getToday, type LedgerData } from '../domain';
 import { emptyLedger } from '../storage/demoData';
 import { AppShell, Button } from './components';
 import { PrivacyContext, readPrivacy, savePrivacy, usePrivacy } from './privacy';
@@ -144,7 +144,7 @@ function Workspace({ mode, onModeChange, onPrivacy }: { mode: StorageMode; onMod
   const ready = !!snapshot;
   const syncing = (!ready && connecting) || resetting;
   const today = repository.today;
-  const tasks = useMemo(() => !ready || syncing ? [] : generateTasks(data, today), [ready, syncing, data, today]);
+  const todayBrief = useMemo(() => !ready || syncing ? undefined : getToday(data, today), [ready, syncing, data, today]);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' }>();
 
   useEffect(() => {
@@ -221,7 +221,7 @@ function Workspace({ mode, onModeChange, onPrivacy }: { mode: StorageMode; onMod
     } catch (error) { notify(error instanceof Error ? error.message : '重置失败，请重试', 'error'); }
     finally { setResetting(false); }
   };
-  return <LedgerContext.Provider value={{ data, dataRevision, mode, repository, updateData, notify, tasks, onRestored: publish }}>
+  return <LedgerContext.Provider value={{ data, dataRevision, mode, repository, updateData, notify, todayBrief, tasks: todayBrief?.decisions, onRestored: publish }}>
     <AppShell mode={mode} onModeChange={onModeChange} onResetDemo={resetDemo} syncing={syncing} onPrivacy={onPrivacy}
       booking={ready && <QuickBooking toolbar />} notifications={ready && <TaskCenter bell />}>
       {connectionError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-amber-50 p-4 text-sm font-semibold text-amber-900">

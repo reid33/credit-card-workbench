@@ -1,4 +1,5 @@
 import { isConfirmedExpense } from './calculations';
+import { withJournal } from './journal';
 import type { CarCategory, Category, CategoryConfidence, CategoryRule, LedgerData, ResolvedProfile, SpendingNature, SpendingProfile, Transaction } from './types';
 
 const normalize = (text: string) => text.normalize('NFKC').trim().toLowerCase();
@@ -72,7 +73,7 @@ export function categoryRules(data: Pick<LedgerData, 'merchantRules' | 'category
 }
 
 function withRules(data: LedgerData, rules: CategoryRule[]): LedgerData {
-  const merchantRules = Object.fromEntries(rules.filter(rule => rule.matchType === 'exact').map(rule => [rule.pattern, rule.category]));
+  const merchantRules = Object.fromEntries(rules.flatMap(rule => rule.matchType === 'exact' && rule.category ? [[rule.pattern, rule.category]] : []));
   return { ...data, categoryRules: rules, merchantRules };
 }
 
@@ -103,7 +104,12 @@ type CategoryDecision = SpendingProfile & { category: Category; categoryConfiden
 
 export function classifyExpense(merchant: string, rules: CategoryRule[], provided: Category = '其他'): CategoryDecision {
   const rule = matchCategoryRule(merchant, rules);
-  if (rule) return { category: rule.category, categoryConfidence: 'learned', ruleId: rule.id, ...ruleProfile(rule) };
+  if (rule?.category) return { category: rule.category, categoryConfidence: 'learned', ruleId: rule.id, ...ruleProfile(rule) };
+  const inferred = inferCategory(merchant, provided);
+  return rule ? { ...inferred, ...ruleProfile(rule), ruleId: rule.id } : inferred;
+}
+
+function inferCategory(merchant: string, provided: Category): CategoryDecision {
   const name = merchantName(merchant);
   const match = heuristics.find(([, re]) => re.test(name));
   const category = provided !== '其他' ? provided : match?.[0] ?? '其他';
@@ -113,8 +119,12 @@ export function classifyExpense(merchant: string, rules: CategoryRule[], provide
   return { category, categoryConfidence, spendingNature, ...(carCategory && { subjectId: 'car', carCategory }) };
 }
 
+export function isManualCategory(row: Transaction) {
+  return row.categoryConfidence === 'confirmed' || row.reviewStatus === 'manual_pass';
+}
+
 export function needsCategory(row: Transaction) {
-  if (row.type !== 'expense' || row.isWorkAdvance) return false;
+  if (row.type !== 'expense' || row.isWorkAdvance || isManualCategory(row)) return false;
   return row.categoryConfidence ? row.categoryConfidence === 'uncertain' : ambiguous.test(merchantName(row.merchant));
 }
 
@@ -129,21 +139,22 @@ export function autoClassifyAllExpenses(data: LedgerData): { next: LedgerData; c
   let carTaggedCount = 0;
   let changed = false;
   const transactions = data.transactions.map(row => {
-    if (row.type !== 'expense' || row.isWorkAdvance || row.categoryConfidence === 'confirmed') return row;
+    if (row.type !== 'expense' || row.isWorkAdvance || isManualCategory(row)) return row;
     // Re-evaluate old inferred labels, but don't discard an imported label when no rule matches.
-    const { ruleId, ...decision } = classifyExpense(row.merchant, rules);
-    if (!ruleId && decision.category === '其他') decision.category = row.category;
+    const rule = matchCategoryRule(row.merchant, rules);
+    const decision = rule ? rulePatch(row, rule) : inferCategory(row.merchant, '其他');
+    if (!rule && decision.category === '其他') decision.category = row.category;
     const updated = { ...row, ...decision };
     if (updated.category === row.category && updated.categoryConfidence === row.categoryConfidence
       && updated.spendingNature === row.spendingNature && updated.beneficiary === row.beneficiary
       && updated.subjectId === row.subjectId && updated.carCategory === row.carCategory) return row;
     changed = true;
-    if (ruleId) hits.set(ruleId, (hits.get(ruleId) ?? 0) + 1);
-    if (ruleId || (decision.categoryConfidence === 'inferred' && decision.category !== '其他')) classifiedCount++;
+    if (rule) hits.set(rule.id, (hits.get(rule.id) ?? 0) + 1);
+    if (rule || (decision.categoryConfidence === 'inferred' && decision.category !== '其他')) classifiedCount++;
     if (updated.subjectId === 'car' && (row.subjectId !== 'car' || row.carCategory !== updated.carCategory)) carTaggedCount++;
     return updated;
   });
-  let next = changed ? { ...data, transactions } : data;
+  let next = changed ? withUpdatedCategories(data, transactions) : data;
   if (hits.size) next = withRules(next, countHits(rules, hits));
   return { next, classifiedCount, carTaggedCount };
 }
@@ -153,42 +164,93 @@ export function appendTransactions(data: LedgerData, incoming: Transaction[]): L
   const rules = categoryRules(data);
   const hits = new Map<string, number>();
   const additions = incoming.map(row => {
-    if (row.type !== 'expense' || row.categoryConfidence === 'confirmed') return row;
+    if (row.type !== 'expense' || row.isWorkAdvance || isManualCategory(row)) return row;
     const { ruleId, ...decision } = classifyExpense(row.merchant, rules, row.category);
     if (ruleId) hits.set(ruleId, (hits.get(ruleId) ?? 0) + 1);
     return { ...row, ...decision, ...ruleProfile(row) };
   });
-  return withRules({ ...data, transactions: [...data.transactions, ...additions] }, countHits(rules, hits));
+  return withRules(withJournal({ ...data, transactions: [...data.transactions, ...additions] }), countHits(rules, hits));
+}
+
+// Only category changes affect the expense account. Profile-only edits preserve the journal.
+function withUpdatedCategories(data: LedgerData, transactions: Transaction[]) {
+  const next = { ...data, transactions };
+  return transactions.some((row, i) => row.category !== data.transactions[i].category) ? withJournal(next) : next;
 }
 
 export type NewCategoryRule = Omit<CategoryRule, 'hitCount'>;
 
+// Only the fields explicitly taught in this operation may be backfilled. In particular,
+// teaching a person must not confirm a category or erase an existing physical subject.
+function rulePatch(row: Transaction, rule: NewCategoryRule): Partial<Transaction> {
+  const patch: Partial<Transaction> = {};
+  if (rule.category && (rule.category !== row.category || needsCategory(row))) {
+    patch.category = rule.category;
+    patch.categoryConfidence = isManualCategory(row) ? 'confirmed' : 'learned';
+  }
+  if (rule.beneficiary && rule.beneficiary !== row.beneficiary) patch.beneficiary = rule.beneficiary;
+  if (rule.spendingNature && rule.spendingNature !== row.spendingNature) patch.spendingNature = rule.spendingNature;
+  if (rule.subjectId && (rule.subjectId !== row.subjectId || (rule.carCategory && rule.carCategory !== row.carCategory))) {
+    patch.subjectId = rule.subjectId;
+    patch.carCategory = rule.subjectId === 'car' ? rule.carCategory ?? 'other' : undefined;
+  }
+  return patch;
+}
+
+function eligible(row: Transaction, rule: NewCategoryRule, all: boolean) {
+  return all || needsCategory(row) || !!(rule.spendingNature || rule.beneficiary || rule.subjectId);
+}
+
 export function canBackfill(row: Transaction, rule: CategoryRule, rules: CategoryRule[]) {
-  if (row.type !== 'expense' || row.isWorkAdvance || row.categoryConfidence === 'confirmed') return false;
-  if (matchCategoryRule(row.merchant, rules)?.id !== rule.id) return false;
-  if (needsCategory(row)) return true;
-  // Category-only rules retain the original uncertain-only behaviour.
-  if (!rule.spendingNature && !rule.beneficiary && !rule.subjectId) return false;
-  return row.category !== rule.category || Boolean((rule.spendingNature && rule.spendingNature !== row.spendingNature)
-    || (rule.subjectId && (rule.subjectId !== row.subjectId || rule.carCategory !== row.carCategory))
-    || (rule.beneficiary && rule.beneficiary !== row.beneficiary));
+  return row.type === 'expense' && !row.isWorkAdvance && !isManualCategory(row) && eligible(row, rule, false)
+    && matchCategoryRule(row.merchant, rules)?.id === rule.id && Object.keys(rulePatch(row, rule)).length > 0;
+}
+
+export function previewBackfill(rows: Transaction[], matches: (row: Transaction) => boolean,
+  changes: (row: Transaction) => boolean, overrideManual = false) {
+  const matchedIds: string[] = [];
+  const changedIds: string[] = [];
+  let skippedManualCount = 0;
+  let skippedWorkCount = 0;
+  for (const row of rows) {
+    if (row.type !== 'expense' || !matches(row)) continue;
+    matchedIds.push(row.id);
+    if (!overrideManual && isManualCategory(row)) skippedManualCount++;
+    else if (!overrideManual && row.isWorkAdvance) skippedWorkCount++;
+    else if (changes(row)) changedIds.push(row.id);
+  }
+  return { matchedIds, changedIds, skippedManualCount, skippedWorkCount };
+}
+
+export function planCategoryRule(data: LedgerData, input: NewCategoryRule, options: {
+  backfill?: boolean; all?: boolean; overrideManual?: boolean; limitTo?: ReadonlySet<string>;
+} = {}) {
+  const pattern = input.pattern.trim();
+  if (!pattern) throw new Error('请填写商户全名或关键词');
+  if (!input.category && !input.beneficiary && !input.spendingNature && !input.subjectId) throw new Error('请指定要学习的分类、人物、性质或主体');
+  const existing = categoryRules(data);
+  const prior = existing.find(rule => rule.matchType === input.matchType && normalize(rule.pattern) === normalize(pattern));
+  const rule: CategoryRule = { ...prior ?? { id: input.id, createdAt: input.createdAt, hitCount: 0 }, pattern, matchType: input.matchType,
+    ...(input.category && { category: input.category }), ...(input.spendingNature && { spendingNature: input.spendingNature }),
+    ...(input.beneficiary && { beneficiary: input.beneficiary }),
+    ...(input.subjectId && { subjectId: input.subjectId, carCategory: input.subjectId === 'car' ? input.carCategory : undefined }) };
+  const rules = [rule, ...existing.filter(item => item.id !== rule.id)];
+  const patches = new Map<string, Partial<Transaction>>();
+  const preview = previewBackfill(options.backfill ? data.transactions : [], row => (!options.limitTo || options.limitTo.has(row.id))
+    && matchCategoryRule(row.merchant, rules)?.id === rule.id, row => {
+    if (!eligible(row, input, !!options.all)) return false;
+    const patch = rulePatch(row, input);
+    if (!Object.keys(patch).length) return false;
+    patches.set(row.id, patch);
+    return true;
+  }, options.overrideManual);
+  const transactions = patches.size ? data.transactions.map(row => patches.has(row.id) ? { ...row, ...patches.get(row.id) } : row) : data.transactions;
+  const next = withRules(withUpdatedCategories(data, transactions), countHits(rules, new Map([[rule.id, patches.size]])));
+  return { next, ...preview };
 }
 
 export function saveCategoryRule(data: LedgerData, input: NewCategoryRule, backfill = false): LedgerData {
-  const pattern = input.pattern.trim();
-  if (!pattern) throw new Error('请填写商户全名或关键词');
-  const existing = categoryRules(data);
-  const prior = existing.find(rule => rule.matchType === input.matchType && normalize(rule.pattern) === normalize(pattern));
-  const rule: CategoryRule = prior ? { ...prior, category: input.category, ...ruleProfile(input) } : { ...input, ...ruleProfile(input), pattern, hitCount: 0 };
-  const rules = [rule, ...existing.filter(item => item.id !== rule.id)];
-  if (!backfill) return withRules(data, rules);
-  let hits = 0;
-  const transactions = data.transactions.map(row => {
-    if (!canBackfill(row, rule, rules)) return row;
-    hits++;
-    return { ...row, category: rule.category, ...ruleProfile(rule), categoryConfidence: 'learned' as const };
-  });
-  return withRules({ ...data, transactions }, countHits(rules, new Map([[rule.id, hits]])));
+  return planCategoryRule(data, input, { backfill }).next;
 }
 
 export function confirmCategory(data: LedgerData, id: string, category: Category,
@@ -197,7 +259,7 @@ export function confirmCategory(data: LedgerData, id: string, category: Category
   if (!target || target.type !== 'expense') throw new Error('只能指认普通消费');
   const fields = { ...ruleProfile(learn ?? {}), ...ruleProfile(profile) };
   const transactions = data.transactions.map(row => row.id === id ? { ...row, category, ...fields, categoryConfidence: 'confirmed' as const } : row);
-  const next = { ...data, transactions };
+  const next = withUpdatedCategories(data, transactions);
   if (!learn) return next;
   const pattern = learn.matchType === 'exact' ? target.merchant : learn.pattern.trim();
   if (!pattern || !normalize(target.merchant).includes(normalize(pattern))) throw new Error('关键词须包含在当前商户名中');

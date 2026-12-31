@@ -22,7 +22,7 @@ function normalizeLedger(data: LedgerData): LedgerData {
     pointPrograms: data.pointPrograms ?? [], cardBenefits: data.cardBenefits ?? [], cardRewards: data.cardRewards ?? [],
     bankAccounts: data.bankAccounts ?? [], incomeRecords: data.incomeRecords ?? [], accountTransfers: data.accountTransfers ?? [],
     workEntries: data.workEntries ?? [], subjects: data.subjects ?? [] };
-  return data.schemaVersion === 1 || !data.journalEntries || !data.postings ? withJournal(normalized) : normalized;
+  return data.schemaVersion === 1 || data.journalEntries === undefined || data.postings === undefined ? withJournal(normalized) : normalized;
 }
 
 export function calculateBackupDiff(next: LedgerData, current: LedgerData): BackupDiff {
@@ -87,7 +87,7 @@ export class IndexedDbRepository implements LedgerRepository {
   }
 
   private forStorage(data: LedgerData, advanceMonth = false) {
-    const normalized = withJournal(normalizeLedger(data));
+    const normalized = normalizeLedger(data);
     const next = advanceMonth && (data.assets?.length || data.bankAccounts?.length || data.netWorthSnapshots?.length)
       ? withCurrentSnapshot(normalized, this.currentMonth) : normalized;
     validateLedger(next, this.today);

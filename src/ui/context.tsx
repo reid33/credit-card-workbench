@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { FinancialTask, LedgerData } from '../domain';
+import type { FinancialTask, getToday, LedgerData } from '../domain';
 import type { IndexedDbRepository, StorageMode } from '../storage';
 
 export interface LedgerContextValue {
@@ -8,6 +8,7 @@ export interface LedgerContextValue {
   mode: StorageMode;
   repository: IndexedDbRepository;
   tasks?: FinancialTask[];
+  todayBrief?: ReturnType<typeof getToday>;
   onRestored?: (next: LedgerData) => void;
   updateData: (next: LedgerData, baseRevision?: number) => Promise<void>;
   notify: (message: string, tone?: 'success' | 'error') => void;

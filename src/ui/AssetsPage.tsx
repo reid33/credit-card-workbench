@@ -4,7 +4,7 @@ import { ArrowUpRight, Landmark, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   analyzeAssets, ASSET_CATEGORIES, CNY_RATES, LIQUIDITY_LEVELS, parseMoneyToCents, RISK_LEVELS,
-  analyzePolicy, POLICY_KEYS, POLICY_LABELS, sumCents, wealthAttribution,
+  analyzePolicy, POLICY_KEYS, POLICY_LABELS, shanghaiToday, sumCents, wealthAttribution,
   type AssetAnalysis, type AssetItem, type InvestmentPolicy,
 } from '../domain';
 import { DistributionDonut, Meter, percent, tick } from './analyticsCharts';
@@ -235,7 +235,7 @@ function HoldingDialog({ editor: { action, item }, onClose }: { editor: Editor; 
       if (item && index < 0) throw new Error('该持仓已不存在，请关闭后重试');
       if (action === 'delete') assets.splice(index, 1);
       else {
-        const updatedAt = repository.mode === 'demo' ? repository.today : new Date().toISOString();
+        const updatedAt = repository.mode === 'demo' ? repository.today : shanghaiToday();
         const marketValueCents = parseMoneyToCents(text('value'));
         const updated: AssetItem = action === 'value' ? { ...assets[index], marketValueCents, updatedAt } : {
           id: item?.id ?? crypto.randomUUID(), name: text('name'), platform: text('platform'), currency,

@@ -72,7 +72,7 @@ export function EmptyState({ icon: Icon = CircleHelp, title, detail }: { icon?: 
 }
 
 export function StatusBadge({ status }: { status: Transaction['reviewStatus'] }) {
-  const map = { auto_pass: ['已自动通过', 'green'], pending: ['待核实', 'amber'], confirmed: ['已确认', 'blue'], flagged: ['疑似异常', 'red'] } as const;
+  const map = { auto_pass: ['已自动通过', 'green'], pending: ['待核实', 'amber'], confirmed: ['已确认', 'blue'], manual_pass: ['人工已确认', 'blue'], flagged: ['疑似异常', 'red'] } as const;
   const [label, tone] = map[status];
   return <Badge tone={tone}>{label}</Badge>;
 }

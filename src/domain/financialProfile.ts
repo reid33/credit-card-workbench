@@ -3,7 +3,7 @@ import { analyzeSpending, SPENDING_TIERS } from './analytics';
 import { annualCardValues } from './cardValue';
 import type { Bonus } from './cashback';
 import { analyzeEntities } from './entities';
-import { getFinancialFacts } from './ledgerFacade';
+import { getToday, summarizeDecisions } from './ledgerFacade';
 import { formatCents, sumCents } from './money';
 import { SCENES, type RewardPlan } from './recommendation';
 import { resolveAnnualFeePolicy } from './tasks';
@@ -30,9 +30,9 @@ function cashbackSummary(plan?: RewardPlan) {
 export function buildFinancialProfile(data: LedgerData, today: string) {
   const month = today.slice(0, 7);
   const year = today.slice(0, 4);
-  const { assets, cashFlow, repayment, annualFees, fees, coverage, dataQuality } = getFinancialFacts(data, today);
+  const { decisions, facts: { assets, cashFlow, repayment, annualFees, fees, feeGroups, coverage, dataQuality } } = getToday(data, today);
   const bills = new Map(repayment.cards.map(row => [row.card.id, row]));
-  const values = new Map(annualCardValues(data, year, today).map(row => [row.card.id, row]));
+  const values = new Map(annualCardValues(data, year, today, 'netCents', decisions).map(row => [row.card.id, row]));
   const headlines = new Map(annualFees.rows.map(row => [row.card.id, row.headline.badge]));
   const cardRefMap: Record<string, string> = {};
   const workRefMap: Record<string, string> = {};
@@ -43,11 +43,15 @@ export function buildFinancialProfile(data: LedgerData, today: string) {
   const date = (value: string) => suffixes.has(value.slice(0, 4))
     ? value.slice(0, 4).replace(/\d/g, n => '〇一二三四五六七八九'[Number(n)]) + value.slice(4) : value;
 
-  const cards = data.cards.filter(card => card.status === 'active').map((card, index) => {
+  function registerCard(card: LedgerData['cards'][number], index: number) {
     const ref = reference('C', index);
     refs.set(card.id, ref);
     const name = `${card.bankName} ${card.cardName}`.trim();
     cardRefMap[ref] = (card.last4 ? name.split(card.last4).join('').trim() : name) || ref;
+    return ref;
+  }
+  const cards = data.cards.filter(card => card.status === 'active').map((card, index) => {
+    const ref = registerCard(card, index);
     const bill = bills.get(card.id)!;
     const estimate = bill.projectedStatement;
     const value = values.get(card.id)!;
@@ -64,6 +68,14 @@ export function buildFinancialProfile(data: LedgerData, today: string) {
       cashback: cashbackSummary(card.rewardPlan),
     };
   });
+
+  const archivedDebtRisks = data.cards.filter(card => card.status === 'archived' && bills.get(card.id)?.knownRemainingCents)
+    .map((card, index) => {
+      const bill = bills.get(card.id)!;
+      return { ref: registerCard(card, cards.length + index), formalRemaining: formatCents(bill.knownRemainingCents),
+        formalDueDate: bill.formalNearestDueDate && validDate(bill.formalNearestDueDate) ? date(bill.formalNearestDueDate) : null,
+        statementCount: bill.openStatements.length };
+    });
 
   const rolling = analyzeSpending(data, { month, view: 'twelve', basis: 'net' });
   const annual = analyzeSpending(data, { month, view: 'year', basis: 'net',
@@ -90,7 +102,11 @@ export function buildFinancialProfile(data: LedgerData, today: string) {
         : cashFlow.savingsRate.toLocaleString('zh-CN', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }),
       formalRemaining: formatCents(repayment.knownRemainingCents), projectedRemaining: formatCents(repayment.projectedRemainingCents),
     },
-    cards,
+    cards, archivedDebtRisks,
+    decisions: { total: decisions.length, byPriority: summarizeDecisions(decisions),
+      primary: decisions.length ? { kind: decisions[0].kind, priority: decisions[0].priority, status: decisions[0].status,
+        amount: decisions[0].amountCents === undefined ? null : formatCents(decisions[0].amountCents),
+        dueDate: decisions[0].dueDate && validDate(decisions[0].dueDate) ? date(decisions[0].dueDate) : null } : null },
     spending12m: {
       monthlyNet: rolling.series.map(row => ({ month: date(row.key), net: formatCents(row.amountCents) })),
       yearTop5: annual.categories.filter(row => row.count).slice(0, 5)
@@ -103,11 +119,14 @@ export function buildFinancialProfile(data: LedgerData, today: string) {
       basis: '本年净消费，爱车与人物口径有重叠，请勿相加。',
     },
     abnormalFees: {
+      pending: formatCents(sumCents(feeGroups.pending.map(row => row.amountCents))),
+      resolvedWithoutRefund: formatCents(sumCents(feeGroups.history.map(row => row.amountCents))),
+      recovered: formatCents(sumCents(feeGroups.recovered.map(row => row.amountCents))),
       recoverableAnnualFees: { count: fees.recoverableAnnualFees.length,
         total: formatCents(sumCents(fees.recoverableAnnualFees.map(row => row.amountCents))) },
       recurringInterestRisks: fees.recurringInterestRisks.map(row => ({
         ref: refs.get(row.cardId) ?? null, interestCount: row.interestCount, interest: formatCents(row.interestCents),
-        lateFeeCount: row.lateFeeCount, total: formatCents(row.amountCents), resolved: row.resolved,
+        lateFeeCount: row.lateFeeCount, total: formatCents(row.amountCents), status: row.status,
       })),
       suspectedMiscCount: fees.suspectedMiscFees.length,
     },

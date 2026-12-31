@@ -268,7 +268,8 @@ it('triages fees by amount and per-card interest, expands health and evidence, a
   vi.spyOn(IndexedDbRepository.prototype, 'load').mockImplementation(async () => ledger);
   vi.spyOn(IndexedDbRepository.prototype, 'save').mockImplementation(async next => { ledger = next; });
   await act(async () => root.render(<App key="fees" />));
-  expect(host.textContent).not.toMatch(/异常费用跟踪台账|¥49.99|¥880.00|annual\/one|installment/);
+  expect(host.textContent).not.toMatch(/异常费用跟踪台账|¥49.99|annual\/one|installment/);
+  expect(host.textContent).toContain('已追回成果 · 1 笔 · ¥880.00');
   expect(host.querySelectorAll('select')).toHaveLength(0);
   expect(host.textContent).toContain('大额年费 · 1 笔 · ¥50.00');
   expect(host.textContent).toContain('近 12 个月扣息 2 笔，合计 ¥18.50');
@@ -278,9 +279,11 @@ it('triages fees by amount and per-card interest, expands health and evidence, a
   await click('可致电争取退回', host);
   expect(host.querySelector('a[href$="/ledger?transaction=annual%2Fone"]')).not.toBeNull();
   const status = host.querySelector('select')!;
-  await act(async () => { status.value = 'refunded'; status.dispatchEvent(new Event('change', { bubbles: true })); });
-  expect(ledger.transactions[0].feeStatus).toBe('refunded');
+  await act(async () => { status.value = 'resolved'; status.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(ledger.transactions[0].feeStatus).toBe('resolved');
   expect(host.textContent).not.toContain('可致电争取退回');
+  expect(host.textContent).toContain('已处理历史（未退款） · 1 笔 · ¥50.00');
+  expect(host.textContent).toContain('待处理费用 · 7 笔');
   await click('连续扣息风险预警', host);
   expect(host.querySelectorAll('select')).toHaveLength(3);
   expect(host.textContent).toContain('2026-05-02');
@@ -290,6 +293,22 @@ it('triages fees by amount and per-card interest, expands health and evidence, a
   expect(host.textContent).toContain('分期手续费');
   expect(host.textContent).toContain('¥880.00');
   expect(host.querySelectorAll('select')).toHaveLength(13);
+});
+
+it('shows a lone reconciliation discrepancy as the same P0 action on the dashboard and bell', async () => {
+  const bank = DEMO_DATA.bankAccounts![0];
+  const data = { ...emptyLedger(), bankAccounts: [{ ...bank, reconciledBalanceCents: bank.openingBalanceCents + 50 }] };
+  vi.spyOn(IndexedDbRepository.prototype, 'load').mockResolvedValue(data);
+  await act(async () => root.render(<App key="difference" />));
+  await act(async () => host.querySelector<HTMLElement>('[aria-label="财富总览"]')!.click());
+  const focus = host.querySelector('[aria-label="今日重点决策"]')!;
+  expect(focus.textContent).toMatch(/P0.*对账差额/);
+  expect(focus.textContent).not.toContain('无需处理');
+  expect(bell().textContent).toBe('1');
+  await act(async () => bell().click());
+  const link = button('对账差额', document.querySelector('[role="dialog"]')!);
+  expect(link.textContent).toContain('P0');
+  expect(link.getAttribute('href')).toBe(button('核对差额', focus).getAttribute('href'));
 });
 
 it('shares the task count across the bell, card center and dashboard and resolves tasks in place', async () => {
@@ -305,13 +324,13 @@ it('shares the task count across the bell, card center and dashboard and resolve
   await click('缺失账单');
   await fill('balance', '99');
   await click('保存', host.querySelector('form')!);
-  // The newly documented balance is already overdue: P2 is replaced by P0.
-  expect(bell().textContent).toBe(String(count - 1));
+  // The formal P0 replaces both the missing summary and its projection.
+  expect(bell().textContent).toBe(String(count - 2));
   await act(async () => host.querySelector<HTMLElement>('[aria-label="财富总览"]')!.click());
-  expect(button('财务待办', host).textContent).toContain(`${count - 1} 项`);
+  expect(button('财务待办', host).textContent).toContain(`${count - 2} 项`);
   await click('财务待办', host);
   expect(document.body.textContent).not.toContain('缺失账单');
-  expect(button('澄湖数码卡 · 账单逾期').textContent).toContain('¥99.00');
+  expect(document.querySelector('[role="dialog"] a[href*="statement=st-04"]')?.textContent).toMatch(/澄湖数码卡.*逾期.*¥99.00/);
   await click('晨光备用卡 · 对账差额');
   expect(host.querySelector('[name="amount"]')).not.toBeNull();
 });

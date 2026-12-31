@@ -1,8 +1,9 @@
 import { familyCashFlow } from './accounts';
 import { analyzeSpending, SPENDING_TIERS } from './analytics';
 import { daysUntil, feeLabel, periodMonths } from './calculations';
+import { groupFees } from './dataQuality';
 import { analyzeEntities } from './entities';
-import { getToday } from './ledgerFacade';
+import { getToday, summarizeDecisions } from './ledgerFacade';
 import { formatCents, sumCents } from './money';
 import { repaymentCountdown } from './repaymentOverview';
 import { waiverProgressUnit } from './tasks';
@@ -84,7 +85,7 @@ export function restoreAdvisorRefs(text: string, cardRefMap: Record<string, stri
 export function buildLedgerBriefForAi(data: LedgerData, today: string, question: string) {
   const topics = topicsFor(question);
   const overview = topics.includes('overview');
-  const { facts: ledger, coverage, primary, secondary } = getToday(data, today);
+  const { facts: ledger, coverage, decisions } = getToday(data, today);
   const { month, year, monthly, annual } = reportPeriod(today, question);
   const cardRefMap: Record<string, string> = {};
   const refs = new Map(data.cards.map((card, i) => {
@@ -109,6 +110,9 @@ export function buildLedgerBriefForAi(data: LedgerData, today: string, question:
     facts.push(`正式账单有 ${open.length} 张卡未还清，正式账单总待还 ${known}。另有 ${report.projectedCount} 张卡预估待核对 ${projected}。本期待还合计（含预估）${formatCents(report.totalDueCents)}。`);
     metric('正式待还', known);
     metric('预估待核对', projected);
+    for (const row of open.filter(row => row.card.status === 'archived')) {
+      facts.push(`已归档卡 ${refs.get(row.card.id)} 仍有正式待还 ${formatCents(row.knownRemainingCents)}，已计入总额。`);
+    }
     if (coverage.empty) facts.push('账本为空，请先导入银行账单。');
     else if (coverage.stale || coverage.incomplete) facts.push('账单数据过期或覆盖不完整，以上仅为已知范围，请更新核对。');
     if (!overview) {
@@ -131,12 +135,18 @@ export function buildLedgerBriefForAi(data: LedgerData, today: string, question:
   }
 
   if (overview || topics.includes('annual_fee')) {
-    const reminders = new Set(ledger.waiverReminders.map(item => item.cardIds?.[0]));
+    const reminders = new Set(decisions.filter(item => item.kind === 'waiver').map(item => item.cardId));
     const calendar = ledger.annualFees;
     const unset = calendar.unset.length;
     if (overview) {
-      const urgent = ['stable', 'empty', 'coverage'].includes(primary.kind) ? 0 : secondary.length + 1;
-      facts.push(`当前有 ${urgent} 项高优先级待办，其中刷免提醒 ${reminders.size} 项。`);
+      facts.push(`当前有 ${decisions.length} 项待办。`);
+      for (const [priority, group] of Object.entries(summarizeDecisions(decisions))) {
+        const items = Object.entries(group).map(([label, count]) => `${label} ${count} 项`);
+        if (items.length) facts.push(`${priority} ${items.join('、')}。`);
+      }
+      const differences = decisions.filter(item => item.kind === 'reconcile');
+      if (differences.length) facts.push(`银行对账差额绝对值合计 ${formatCents(sumCents(differences.map(row => row.amountCents ?? 0)))}。`);
+      if (decisions.length) route('处理今日重点', decisions[0].targetRoute);
       const critical = ledger.dataQuality.filter(issue => issue.severity === 'critical').length;
       if (critical) facts.push(`有 ${critical} 项严重数据质量问题，请检查账单导入列。`);
     } else {
@@ -183,12 +193,11 @@ export function buildLedgerBriefForAi(data: LedgerData, today: string, question:
     const rows = ledger.feeRows.filter(row => row.transactionDate <= today
       && row.transactionDate.startsWith(period) && (!recent || daysUntil(row.transactionDate, today) < 90));
     const total = (items: typeof rows) => sumCents(items.map(item => item.amountCents));
-    const unresolved = rows.filter(row => !row.feeStatus || row.feeStatus === 'discovered' || row.feeStatus === 'pending_check');
-    const refunded = total(rows.filter(row => row.feeStatus === 'refunded'));
+    const { pending: unresolved, history, recovered } = groupFees(rows);
     const range = recent ? '近 90 天' : period || '截至今天';
-    facts.push(`${range}异常费用共 ${rows.length} 笔，合计 ${formatCents(total(rows))}，已退回 ${formatCents(refunded)}。待处理 ${unresolved.length} 笔，合计 ${formatCents(total(unresolved))}。`);
+    facts.push(`${range}异常费用共 ${rows.length} 笔，合计 ${formatCents(total(rows))}。待处理 ${unresolved.length} 笔，合计 ${formatCents(total(unresolved))}。已解决未退款 ${formatCents(total(history))}，已退回或豁免 ${formatCents(total(recovered))}。`);
     metric('待处理费用', formatCents(total(unresolved)));
-    metric('扣除退回后费用', formatCents(total(rows) - refunded));
+    metric('扣除退回后费用', formatCents(total(rows) - total(recovered)));
     for (const type of types) {
       const group = rows.filter(row => row.type === type);
       if (!group.length) continue;

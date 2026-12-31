@@ -6,7 +6,7 @@ import { CATEGORIES, TRANSACTION_TYPES, appendTransactions, categoryRules, getBa
 import { CategoryDialog, LedgerTools } from './CategoryTools';
 import { BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingProfile } from '../domain';
 import { WorkTransfer } from './WorkLedger';
-import { CardSnapshot, QuickRepayment, RepaymentBadge, RepaymentLines } from './QuickRepayment';
+import { BankBalanceFields, CardSnapshot, QuickRepayment, RepaymentBadge, RepaymentLines } from './QuickRepayment';
 import { FeeFindings } from './FeeFindings';
 import { CardEntry, NumberInput, cents, field } from './CardEntry';
 import { CollectionGuide } from './CollectionGuide';
@@ -16,7 +16,7 @@ import { BatchCardEditorModal, CardTransactionsModal } from './CardDetailPanel';
 import {
   buildRepaymentOverview, getFinancialFacts, checkCents, confirmProjectedStatement, daysUntil, parseMoneyToCents,
   importBankKey, importImpact, importSignature, isUnnamedExpense, remapMerchant, runImportPreflight, type ImportPreflight,
-  importStatementSummary, originalStatementBalance, repaymentCountdown, spendingAccounts, statementCycle, statementTransactions, validDate,
+  importStatementSummary, originalStatementBalance, repaymentCountdown, spendingAccounts, statementCycle, statementTransactions, withJournal,
 } from '../domain';
 import type { Card, Category, CoverageStatus, LedgerData, ProjectedStatement, RepaymentCard, Statement, StatementOverview, Transaction } from '../domain';
 import { importedReviewStatus, parseImportSource, parseMarkdownTable, rowsToTransactions, type ImportRowFailure, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
@@ -121,43 +121,36 @@ function StatementForm({ cardId, projection, close }: {
     if (existing && existing.coverageStatus !== 'missing') throw new Error('该卡本期账单已建档，请核对卡片和账期');
     const balanceCents = projection ? originalStatementBalance(projection, cents(form, 'balance')) : cents(form, 'balance');
     const next = confirmProjectedStatement(data, {
-      cardId: id, period, balanceCents, dueDate: field(form, 'dueDate'),
+      cardId: id, period, balanceCents, dueDate: field(form, 'dueDate'), today: repository.today,
+      deductedRepaymentCents: projection?.deductedRepaymentCents,
+      remainingAmountAsOfCents: field(form, 'remaining') ? cents(form, 'remaining') : undefined, balanceAsOf: field(form, 'balanceAsOf') || undefined,
       minimumPaymentCents: field(form, 'minimum') ? cents(form, 'minimum') : 0,
       note: field(form, 'note') || (projection ? '按账单周期与流水核对建档' : undefined),
     });
     if (projection) return next;
-    const balanceAsOf = field(form, 'balanceAsOf') || undefined;
-    const remainingAmountAsOfCents = field(form, 'remaining') ? checkCents(cents(form, 'remaining')) : undefined;
-    if ((remainingAmountAsOfCents !== undefined) !== Boolean(balanceAsOf) || (balanceAsOf && !validDate(balanceAsOf))) {
-      throw new Error('请同时填写银行快照剩余应还和快照日期');
-    }
-    if (remainingAmountAsOfCents !== undefined && (remainingAmountAsOfCents < 0 || remainingAmountAsOfCents > balanceCents)) {
-      throw new Error('银行快照剩余应还须介于零和本期应还之间');
-    }
     const coverageStatus = field(form, 'coverage') as CoverageStatus;
     return { ...next, statements: next.statements.map(row => matches(row)
-      ? { ...row, coverageStatus, remainingAmountAsOfCents, balanceAsOf } : row) };
+      ? { ...row, coverageStatus } : row) };
   }}>
     {projection ? <div className="rounded-xl bg-blue-50 p-3 text-sm sm:col-span-2">
       <p className="font-bold">{cardName(data, cardId)} · {projection.period} 账单</p>
       <p className="mt-1 text-xs leading-5 text-slate-600">{projection.transactionCount} 笔流水预估待还 {formatCents(projection.balanceCents)}，请按银行 App 核对金额与到期日。</p>
-      {!!projection.deductedRepaymentCents && <p className="text-xs font-bold text-amber-800">预估已抵扣导入还款 {formatCents(projection.deductedRepaymentCents)}，请填银行原始账单应还金额，建档后逐笔核对登记还款。</p>}
+      {!!projection.deductedRepaymentCents && <p className="text-xs font-bold text-amber-800">原始应还 {formatCents(projection.originalDueCents)}，已抵扣导入还款 {formatCents(projection.deductedRepaymentCents)}，建档后无需重复登记。</p>}
     </div> : <>
       <Field label="卡片"><select className={inputClass} name="cardId" required defaultValue={cardId}>
         {data.cards.filter(card => card.status === 'active').map(card => <option key={card.id} value={card.id}>{cardName(data, card.id)}</option>)}
       </select></Field>
       <Field label="账单周期"><input className={inputClass} type="month" name="period" required defaultValue={params.get('month') || repository.today.slice(0, 7)} /></Field>
     </>}
-    <NumberInput name="balance" label="本期应还（元）" value={projection && !projection.deductedRepaymentCents ? projection.balanceCents / 100 : undefined} />
+    <NumberInput name="balance" label="出账时原始应还（元）" value={projection && projection.originalDueCents / 100} />
     <Field label="到期日"><input className={inputClass} type="date" name="dueDate" required defaultValue={projection?.dueDate ?? repository.today} /></Field>
+    <BankBalanceFields />
     {!projection && <>
       <Field label="最低还款（元）"><input type="number" min="0" step="0.01" className={inputClass} name="minimum" /></Field>
       <Field label="明细覆盖状态"><select className={inputClass} name="coverage" defaultValue="summary_only">
         <option value="complete_details">完整明细</option><option value="partial_details">部分明细</option>
         <option value="summary_only">仅摘要</option><option value="missing">缺失</option>
       </select></Field>
-      <Field label="银行快照剩余应还（可选）"><input className={inputClass} type="number" name="remaining" min="0" step="0.01" placeholder="录入后优先按快照计算" /></Field>
-      <Field label="快照日期（可选）"><input className={inputClass} type="date" name="balanceAsOf" max={repository.today} /></Field>
       <div className="sm:col-span-2"><Field label="备注"><textarea className={inputClass} name="note" /></Field></div>
     </>}
   </CardEntry>;
@@ -173,7 +166,7 @@ function StatementFlow({ card, period, projected }: { card: Card; period: string
     <p className="font-bold text-slate-600">{startDate} 至 {endDate} · 共 {rows.length} 笔</p>
     <p className="mt-1 leading-5 text-slate-500">{projected
       ? `消费、缴费和退款按账单周期统计；还款仅扣减出账日之后至 ${repository.today} 的入账流水。`
-      : '以下为账期内的流水。正式账单的待还金额按银行快照及已登记的还款记录计算。'}</p>
+      : '以下为账期内的流水。正式待还按原始应还扣除建档时确认的导入还款和新增还款；有银行快照时只从快照扣除后续还款。'}</p>
     {rows.length ? <ul className="mt-2 max-h-72 divide-y divide-slate-100 overflow-auto">
       {rows.map(tx => <li key={tx.id}>
         <Link className="flex flex-wrap items-center gap-2 py-2 hover:text-brand" to={`/ledger?transaction=${encodeURIComponent(tx.id)}`}>
@@ -242,6 +235,7 @@ function FormalBill({ card, row, targeted }: { card: Card; row: StatementOvervie
     </dl>
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
       <span>最低还款 {formatCents(statement.minimumPaymentCents)}</span>
+      {!!statement.deductedRepaymentCents && <span>已识别导入还款 {formatCents(statement.deductedRepaymentCents)}</span>}
       {statement.remainingAmountAsOfCents !== undefined && <span>银行余额快照 {formatCents(statement.remainingAmountAsOfCents)} · {statement.balanceAsOf}</span>}
       {statement.sourceNote && <span>{text(statement.sourceNote)}</span>}
     </div>
@@ -434,7 +428,8 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
   ).sort((a, b) => b.transactionDate.localeCompare(a.transactionDate));
   const updateTransaction = async (id: string, patch: Partial<Transaction>) => {
     try {
-      await updateData({ ...data, transactions: data.transactions.map(item => item.id === id ? { ...item, ...patch } : item) }, dataRevision);
+      const next = { ...data, transactions: data.transactions.map(item => item.id === id ? { ...item, ...patch } : item) };
+      await updateData(patch.category || patch.type ? withJournal(next) : next, dataRevision);
     } catch (error) { notify(saveError(error), 'error'); }
   };
   const confirm = (item: Transaction) => updateTransaction(item.id, { reviewStatus: 'confirmed' });
@@ -785,7 +780,7 @@ export function ImportPage() {
     setImporting(true);
     try {
       let next = transactions.length ? appendTransactions(data, transactions) : data;
-      for (const summary of summaries) next = confirmProjectedStatement(next, { ...summary, cardId });
+      for (const summary of summaries) next = confirmProjectedStatement(next, { ...summary, cardId, importBatchId: batchId, today: repository.today });
       const impact = importImpact(data, next);
       await updateData({ ...next, importBatches: [...data.importBatches, { ...batch, impact }] }, dataRevision);
       resetPreview(); setFileReports([]); setSummaries([]); setPaste(''); setFileInputKey(value => value + 1);
@@ -849,8 +844,8 @@ export function ImportPage() {
     const batch = data.importBatches.find(item => item.id === batchId);
     if (!batch || !window.confirm(`确认撤销批次“${batch.sourceName}”吗？`)) return;
     try {
-      await updateData({ ...data, transactions: data.transactions.filter(item => item.importBatchId !== batchId),
-        importBatches: data.importBatches.map(item => item.id === batchId ? { ...item, status: 'revoked' as const } : item) }, dataRevision);
+      await updateData(withJournal({ ...data, transactions: data.transactions.filter(item => item.importBatchId !== batchId),
+        importBatches: data.importBatches.map(item => item.id === batchId ? { ...item, status: 'revoked' as const } : item) }), dataRevision);
       notify('批次已撤销');
     } catch (error) { notify(saveError(error), 'error'); }
   };

@@ -67,12 +67,12 @@ export interface CategoryRule extends SpendingProfile {
   id: string;
   pattern: string;
   matchType: 'exact' | 'keyword';
-  category: Category;
+  category?: Category;
   createdAt: string;
   hitCount: number;
 }
-export type ReviewStatus = 'auto_pass' | 'pending' | 'confirmed' | 'flagged';
-export type FeeStatus = 'discovered' | 'pending_check' | 'resolved' | 'refunded';
+export type ReviewStatus = 'auto_pass' | 'pending' | 'confirmed' | 'manual_pass' | 'flagged';
+export type FeeStatus = 'open' | 'investigating' | 'resolved' | 'refunded' | 'waived' | 'discovered' | 'pending_check';
 export type CoverageStatus = 'missing' | 'summary_only' | 'partial_details' | 'complete_details';
 export type EvidenceType = 'user_declared' | 'bank_confirmed';
 export type StatementPaymentStatus =
@@ -148,6 +148,8 @@ export interface Statement {
   cardId: string;
   statementPeriod: string;
   statementBalanceCents: number;
+  /** Post-close imports confirmed at conversion. Already reflected in a bank snapshot, if present. */
+  deductedRepaymentCents?: number;
   minimumPaymentCents: number;
   dueDate: string;
   remainingAmountAsOfCents?: number;

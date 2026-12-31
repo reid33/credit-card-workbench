@@ -110,6 +110,11 @@ describe('QuickBooking financial director', () => {
     await fill('所有亲密付算在老婆头上');
     await click('解析预览');
     expect(dialog().textContent).toContain('智能规则学习与批量归类预览');
+    expect(dialog().textContent).toContain('匹配 3 笔 · 跳过人工确认 3 笔 · 跳过单位垫付 0 笔 · 实际修改 0 笔');
+    const override = dialog().querySelector<HTMLInputElement>('section input[type="checkbox"]')!;
+    expect(override.checked).toBe(false);
+    await act(async () => override.click());
+    expect(dialog().textContent).toContain('跳过人工确认 0 笔 · 跳过单位垫付 0 笔 · 实际修改 3 笔');
     expect(updateData).not.toHaveBeenCalled();
     await click('确认执行');
     expect(updateData).toHaveBeenCalledTimes(1);

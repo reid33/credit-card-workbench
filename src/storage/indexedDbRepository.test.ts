@@ -1,9 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateLedger } from '../domain/validateLedger';
+import { withJournal } from '../domain/journal';
+import { appendTransactions, saveCategoryRule } from '../domain/categoryLearner';
 import { addWorkEntry } from '../domain/workLedger';
 import { DEMO_DATA, emptyLedger } from './demoData';
 import { calculateBackupDiff, IndexedDbRepository } from './indexedDbRepository';
 import { loadFromLocalDisk, probeLocalDisk, resetLocalDiskProbe, saveToLocalDisk, subscribeLocalDiskRevision } from './localDisk';
+
+it.each([2, 3])('validates existing v%i vouchers as supplied and only builds a missing journal', async schemaVersion => {
+  const repo = new IndexedDbRepository('demo');
+  const source = { ...emptyLedger(), schemaVersion, cards: [DEMO_DATA.cards[0]] };
+  const imported = appendTransactions(source, [{ ...DEMO_DATA.transactions[0], merchant: '特约商户·小店' }]);
+  const edited = saveCategoryRule(imported, { id: 'rule', pattern: imported.transactions[0].merchant,
+    createdAt: repo.today, matchType: 'exact', category: '餐饮' }, true);
+  expect(edited.postings?.[0].accountCode).toBe('expense:餐饮');
+  const reordered = { ...edited, postings: [...edited.postings!].reverse() };
+  await repo.save(reordered);
+  expect(JSON.parse(await repo.exportJson()).postings).toEqual(reordered.postings);
+  const broken = { ...edited, postings: edited.postings!.slice(1) };
+  await expect(repo.save(broken)).rejects.toThrow(/分录校验失败/);
+  await expect(repo.exportJson(broken)).rejects.toThrow(/分录校验失败/);
+  expect((await repo.load()).postings).toEqual(reordered.postings);
+  expect(JSON.parse(await repo.exportJson({ ...edited, postings: undefined })).postings).toEqual(edited.postings);
+});
+
+it('rejects reimbursed advances without an entry linked back to the exact expense', async () => {
+  const repo = new IndexedDbRepository('demo');
+  const orphan = withJournal({ ...DEMO_DATA, workEntries: DEMO_DATA.workEntries!.filter(row => !row.expenseKey) });
+  const manual = withJournal({ ...emptyLedger(), workEntries: [{ id: 'advance', type: 'expense', date: repo.today,
+    title: '出差', amountCents: 5000, status: 'reimbursed' }] });
+  for (const ledger of [orphan, manual]) {
+    await expect(repo.save(ledger)).rejects.toThrow(/已报销支出.*入账单/);
+    await expect(repo.diffBackup(JSON.stringify(ledger))).rejects.toThrow(/已报销支出.*入账单/);
+  }
+});
 
 it('restores a standalone external reimbursement paid into a bank and rejects an inconsistent link', async () => {
   const repo = new IndexedDbRepository('personal');

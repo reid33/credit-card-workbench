@@ -152,13 +152,15 @@ describe('abnormal fee diagnoses', () => {
       tx('exact', { type: 'annual_fee', amountCents: 5000 }),
       tx('large', { type: 'annual_fee', amountCents: 88000, feeStatus: 'pending_check', transactionDate: '2024-05-01' }),
       tx('resolved', { type: 'annual_fee', amountCents: 58000, feeStatus: 'resolved' }),
+      tx('waived', { type: 'annual_fee', amountCents: 38000, feeStatus: 'waived' }),
+      tx('checking', { type: 'annual_fee', amountCents: 5000, feeStatus: 'investigating' }),
       tx('returned', { type: 'annual_fee', amountCents: 88000, feeStatus: 'refunded' }),
       tx('installment', { type: 'installment_fee', amountCents: 5000 }),
       tx('expense', { amountCents: 6000, merchant: '年费' }),
     ]);
     const before = structuredClone(data);
     const { recoverableAnnualFees, suspectedMiscFees, recurringInterestRisks } = diagnoseAbnormalFees(data, today);
-    expect(recoverableAnnualFees.map(item => item.transactionId)).toEqual(['exact', 'large', 'resolved']);
+    expect(recoverableAnnualFees.map(item => item.transactionId)).toEqual(['exact', 'large', 'checking']);
     expect(recoverableAnnualFees[0]).toMatchObject({ amountCents: 5000, cardId: card.id, transactionDate: today,
       suggestion: expect.stringMatching(/致电银行.*补刷.*申诉退回/) });
     expect(suspectedMiscFees).toMatchObject([{ transactionId: 'small', amountCents: 4999,

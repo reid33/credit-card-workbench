@@ -392,13 +392,13 @@ export function MailBillImporter({
         return;
       }
       let nextData = { ...data, cards };
+      const batchId = `batch-${crypto.randomUUID().slice(0, 8)}`;
       const syncedStatements = new Set<string>();
       for (const statement of statements) {
-        nextData = confirmProjectedStatement(nextData, statement);
+        nextData = confirmProjectedStatement(nextData, { ...statement, importBatchId: batchId, today: repository.today });
         syncedStatements.add(`${statement.cardId}:${statement.period}`);
       }
 
-      const batchId = `batch-${crypto.randomUUID().slice(0, 8)}`;
       const additions = transactions.map(row => ({ ...row, importBatchId: batchId }));
       const batch = {
         id: batchId, createdAt: new Date().toISOString(), sourceName: `邮箱一键导入（${documents.length} 封账单）`,

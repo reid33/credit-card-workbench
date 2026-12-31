@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEMO_DATA, emptyLedger } from '../storage/demoData';
 import {
-  accountBalance, answerLocalQuestion, commitRepayment, getFinancialFacts, getToday, previewRepayment,
+  accountBalance, answerLocalQuestion, commitRepayment, generateTasks, getFinancialFacts, getToday, previewRepayment,
   recordStatementPayment, type Card, type LedgerData, type RepaymentInput, type Statement, type Transaction,
 } from './index';
 
@@ -23,6 +23,18 @@ const formal = { ...payment, statementId: bill.id };
 const estimate = { ...payment, period: '2026-12', amountCents: 500 };
 
 describe('today decisions and common facts', () => {
+  it('shares the only P0 reconciliation discrepancy with the bell and the financial advisor', () => {
+    const data = { ...ledger, statements: [{ ...bill, statementBalanceCents: 0, minimumPaymentCents: 0 }],
+      bankAccounts: [{ ...bank, reconciledAsOf: today, reconciledBalanceCents: bank.openingBalanceCents - 50 }] };
+    const { primary, secondary, decisions, coverage } = getToday(data, today);
+    expect(primary).toMatchObject({ kind: 'reconcile', priority: 'P0', amountCents: 50, status: 'open', id: `reconcile:${bank.id}` });
+    expect(coverage.stable).toBe(false);
+    expect(secondary).toEqual([]);
+    expect(generateTasks(data, today)).toEqual([primary]);
+    expect(decisions).toEqual([primary]);
+    expect(answerLocalQuestion(data, today, '综合概览').answer).toContain('P0 银行对账差额 1 项');
+  });
+
   it('keeps historical bank cash, liabilities and repayment decisions together before a later payment', () => {
     const before = { ...ledger, bankAccounts: [bank] };
     const after = recordStatementPayment(before, bill.id, '2026-12-21', { today: '2026-12-21', bankAccountId: bank.id });
@@ -92,11 +104,12 @@ describe('today decisions and common facts', () => {
     expect(primary).toMatchObject({ kind: 'waiver', targetRoute: '/cards?waiver=a' });
     expect(primary.title).toContain('还差 1,499.5 元免 ¥580');
     expect(primary.dueDate).toBeUndefined();
-    expect(secondary.map(item => item.kind)).toEqual(['annual_fee', 'interest', 'quality']);
+    expect(secondary.filter(item => item.priority === 'P1').map(item => item.kind)).toEqual(['annual_fee', 'interest', 'quality']);
+    expect(secondary.filter(item => item.priority === 'P3')).toHaveLength(9);
     expect(secondary[0]).toMatchObject({ amountCents: 13000, transactionIds: ['one', 'two'] });
     expect(secondary[1]).toMatchObject({ amountCents: 1100, transactionIds: ['interest', 'second', 'lateFee'] });
     expect(facts.fees.suspectedMiscFees.map(row => row.transactionId)).toEqual(['small']);
-    expect(facts.fees.recoverableAnnualFees).toHaveLength(3);
+    expect(facts.fees.recoverableAnnualFees).toHaveLength(2);
     expect(facts.fees.recurringInterestRisks[0]).toMatchObject({ interestCents: 1000, amountCents: 1100 });
     expect(facts.dataQuality[0].severity).toBe('critical');
     expect(getToday({ ...data, cards: [card] }, today).primary.kind).toBe('annual_fee');
@@ -123,7 +136,9 @@ describe('today decisions and common facts', () => {
   });
 
   it('keeps settled bills out of decisions and diagnoses actual fees even for a lifetime-free card', () => {
-    const paid = recordStatementPayment(ledger, bill.id, today, {});
+    const declared = recordStatementPayment(ledger, bill.id, today, {});
+    expect(getToday(declared, today).primary).toMatchObject({ kind: 'confirm', priority: 'P1' });
+    const paid = { ...declared, repayments: declared.repayments.map(row => ({ ...row, evidenceType: 'bank_confirmed' as const })) };
     expect(getToday(paid, today).primary.kind).toBe('stable');
     const charges = [tx('a', 'interest', 500), tx('b', 'interest', 600), tx('misc', 'annual_fee', 400)];
     const result = getToday({ ...paid, transactions: charges }, today);

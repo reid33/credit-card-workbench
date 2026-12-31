@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
@@ -22,6 +22,7 @@ import {
   parseCopilotCommand,
   parseSpokenAmount,
   physicalSubjects,
+  previewCopilotPlan,
   readAiConfig,
   saveAiConfig,
   testGeminiConnection,
@@ -188,6 +189,7 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
   const [turns, setTurns] = useState<ChatTurn[]>(() => readConversation(storageKey));
   const [pendingQuestion, setPendingQuestion] = useState('');
   const [plan, setPlan] = useState<CopilotPlan | null>(null);
+  const [overrideManual, setOverrideManual] = useState(false);
   const [planRevision, setPlanRevision] = useState<number>();
   const [drafts, setDrafts] = useState<BookingDraft[]>([]);
   const [revision, setRevision] = useState(0);
@@ -273,6 +275,7 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
 
   async function previewBooking(input: string) {
     if (!input.trim() || locked) return;
+    setOverrideManual(false);
     setText(input); setParsing(true); setPlan(null); setDrafts([]); setError(''); setSuccess('');
     try {
       const nextPlan = await parseCopilotCommand(input, data, today, hidden ? { provider: 'local' } : aiConfig);
@@ -306,7 +309,7 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
     setSuccess('');
     try {
       if (planRevision !== dataRevision) throw new Error('账本已变化，请重新解析预览后再执行');
-      const { next, message } = applyCopilotPlan(data, plan, today);
+      const { next, message } = applyCopilotPlan(data, plan, today, overrideManual);
       await updateData(next, planRevision);
       // The transport verifies that the receipt is exactly base + 1. A later SSE read is not our receipt.
       setUndoPoint({ lastSnapshot: data, expectedUndoRevision: planRevision === undefined ? undefined : planRevision + 1 });
@@ -375,9 +378,13 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
     if (probeId.current === id) setConnection(result);
   }
 
-  const matchedPreviewRows = plan && (plan.kind === 'learn_rule' || plan.kind === 'work_transfer')
-    ? data.transactions.filter(tx => plan.matchedIds.includes(tx.id)).slice(0, 6)
-    : [];
+  const preview = useMemo(() => {
+    if (!plan || (plan.kind !== 'learn_rule' && plan.kind !== 'work_transfer')) return;
+    const { matchedIds, changedIds, skippedManualCount, skippedWorkCount } = previewCopilotPlan(data, plan, today, overrideManual);
+    const ids = new Set(changedIds.slice(0, 6));
+    return { matched: matchedIds.length, changed: changedIds.length, skippedManualCount, skippedWorkCount,
+      rows: data.transactions.filter(tx => ids.has(tx.id)) };
+  }, [data, plan, today, overrideManual]);
 
   return <Modal wide title="私人财务总监与快速记账" onClose={close}>
     <div className="space-y-4">
@@ -512,7 +519,7 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
       </div>
 
       {/* Rule Learning or Work Transfer Preview Card */}
-      {!asking && plan && (plan.kind === 'learn_rule' || plan.kind === 'work_transfer') && (
+      {!asking && preview && plan && (plan.kind === 'learn_rule' || plan.kind === 'work_transfer') && (
         <section className="space-y-3 rounded-2xl border border-blue-200 bg-blue-50/70 p-4">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-extrabold text-[#152334]">
@@ -522,13 +529,18 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
             <Badge tone="blue">{plan.source === 'local' ? '本地引擎' : plan.source.toUpperCase()}</Badge>
           </div>
           <p className="text-sm font-semibold text-[#152334]">{privateText(plan.summary)}</p>
-          {matchedPreviewRows.length > 0 && (
+          <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
+            <input type="checkbox" checked={overrideManual} disabled={locked} onChange={e => setOverrideManual(e.target.checked)} />
+            覆盖人工确认（含已划入单位垫付的记录）
+          </label>
+          <p aria-live="polite" className="text-sm text-slate-700">匹配 {preview.matched} 笔 · 跳过人工确认 {preview.skippedManualCount} 笔 · 跳过单位垫付 {preview.skippedWorkCount} 笔 · 实际修改 {preview.changed} 笔</p>
+          {preview.rows.length > 0 && (
             <div className="rounded-xl border border-blue-100 bg-white p-3">
-              <div className="mb-1.5 text-xs font-bold text-slate-500">将同步更新以下历史流水（共 {plan.matchedIds.length} 笔）：</div>
+              <div className="mb-1.5 text-xs font-bold text-slate-500">将更新的历史流水（展示前 {preview.rows.length} 笔）：</div>
               <ul className="divide-y divide-slate-100 text-xs">
-                {matchedPreviewRows.map(tx => (
+                {preview.rows.map(tx => (
                   <li key={tx.id} className="flex items-center justify-between py-1.5">
-                    <span className="font-semibold text-slate-700">{tx.transactionDate} · {tx.merchant}</span>
+                    <span className="font-semibold text-slate-700">{tx.transactionDate} · {privateText(tx.merchant)}</span>
                     <span className="font-bold tabular-nums text-slate-900">{formatCents(tx.amountCents)}</span>
                   </li>
                 ))}
@@ -537,7 +549,7 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
           )}
           <Button
             className="w-full"
-            disabled={busy || (plan.kind === 'work_transfer' && !plan.matchedIds.length)}
+            disabled={busy || (plan.kind === 'work_transfer' && !preview.changed)}
             onClick={() => void executePlan()}
           >
             <CheckCircle2 size={16} />确认执行（支持下方一键撤销）

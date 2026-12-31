@@ -68,7 +68,8 @@ function DecisionRow({ item, facts, onPaid, primary = false }: {
   const bill = item.kind === 'formal' || item.kind === 'projected';
   const fee = item.kind === 'interest' || item.kind === 'annual_fee';
   const label = bill ? '查看依据' : item.kind === 'waiver' ? '更新刷免进度' : item.kind === 'stable' ? '查看账单'
-    : item.kind === 'quality' ? '核对导入列' : item.kind === 'empty' ? '去导入' : '更新账单';
+    : item.kind === 'reconcile' ? '核对差额' : item.kind === 'confirm' ? '核实还款' : item.kind === 'empty' ? '去导入'
+    : item.kind === 'coverage' ? '更新账单' : '去处理';
   const actionClass = cn('inline-flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-sm font-bold',
     bill ? 'text-blue-100 hover:bg-white/10' : 'bg-white text-brand hover:bg-blue-50');
   return <div>
@@ -96,7 +97,7 @@ function DecisionRow({ item, facts, onPaid, primary = false }: {
 function TodayFocus({ brief, staleSources, onPaid }: {
   brief: ReturnType<typeof getToday>; staleSources: number; onPaid: (id: string) => void;
 }) {
-  const { formatCents, text } = usePrivacy();
+  const { formatCents } = usePrivacy();
   const [expanded, setExpanded] = useState(false);
   const { secondary, overdue, projectedOverdue, facts, coverage, asOf } = brief;
   const primary: TodayItem = staleSources && coverage.stable ? {
@@ -106,6 +107,7 @@ function TodayFocus({ brief, staleSources, onPaid }: {
   return <section aria-label="今日重点决策" className="rounded-2xl bg-gradient-to-br from-[#101D2E] to-[#1b385b] px-5 py-5 text-white shadow-sm sm:px-7 sm:py-6">
     <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs">
       <h1 className="flex items-center gap-2 font-extrabold tracking-widest text-[#E8CC95]"><Sparkles size={16} />今日重点决策</h1>
+      {'priority' in primary && <span className="font-bold">{primary.priority}</span>}
       <div className="flex flex-wrap items-center gap-2 text-slate-300">
         <span>截至 {asOf}{coverage.latestDate && ` · 最新记录 ${coverage.latestDate}`}</span>
         {primary.kind !== 'coverage' && (coverage.stale || coverage.incomplete || !!staleSources) &&
@@ -123,8 +125,7 @@ function TodayFocus({ brief, staleSources, onPaid }: {
     {!!secondary.length && <div className="mt-4 border-t border-white/15 pt-3">
       <button type="button" className="flex w-full items-center gap-3 text-left text-xs text-blue-100 sm:text-sm" aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}>
-        <strong className="shrink-0">另有 {secondary.length} 项</strong>
-        <span className="min-w-0 flex-1 truncate">{!expanded && text(secondary.slice(0, 2).map(item => item.title).join('　/　'))}</span>
+        <strong className="flex-1">另有 {secondary.length} 项待处理</strong>
         <span className="flex shrink-0 items-center gap-1 font-bold">{expanded ? '收起' : '展开全部'}<ChevronDown size={15} className={cn(expanded && 'rotate-180')} /></span>
       </button>
       {expanded && <ul className="mt-2 divide-y divide-white/15">{secondary.map(item => <li key={item.id} className="py-3">
@@ -244,11 +245,11 @@ function Trends({ facts }: { facts: FinancialFacts }) {
 }
 
 export function DashboardPage() {
-  const { data, repository } = useLedger();
+  const { data, repository, todayBrief } = useLedger();
   const { status, syncing, syncNow } = useMailSync();
   const [paidStatementId, setPaidStatementId] = useState<string>();
   const today = repository.today;
-  const brief = useMemo(() => getToday(data, today), [data, today]);
+  const brief = useMemo(() => todayBrief ?? getToday(data, today), [todayBrief, data, today]);
   return <div className="space-y-5">
     <TodayFocus brief={brief} staleSources={status?.staleCards.length ?? 0} onPaid={setPaidStatementId} />
     {paidStatementId && <Link className="block text-sm font-bold text-brand" to={`/cards?tab=statements&statement=${encodeURIComponent(paidStatementId)}`}>
@@ -257,7 +258,7 @@ export function DashboardPage() {
     <CardGrid facts={brief.facts} onPaid={setPaidStatementId} />
     <Trends facts={brief.facts} />
     <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-slate-600">
-      <TaskCenter />
+      <TaskCenter decisions={brief.decisions} />
       <Link to="/audit" className="hover:text-brand">账目稽核 →</Link>
       <Link to="/cards?tab=rewards" className="hover:text-brand">积分与权益 →</Link>
       <Link to="/ledger" className="hover:text-brand">全部流水 →</Link>

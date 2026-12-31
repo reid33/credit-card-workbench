@@ -75,6 +75,8 @@ function localOrigin(baseUrl: string) {
 const money = (cents: number) => `¥${(cents / 100).toFixed(2)}`;
 const cardRef = (index: number) => `C${String(index + 1).padStart(2, '0')}`;
 const decisionLabels = {
+  reconcile: '银行对账差额', confirm: '声明还清待确认', missing: '缺失账单', points: '积分即将到期', benefit: '权益即将到期',
+  category: '消费待归类', review: '大额消费待核实', duplicate: '疑似重复交易', valuation: '更新资产估值',
   formal: '正式账单待还', projected: '预估账单待核对', waiver: '请核对刷免进度', interest: '连续扣息风险',
   annual_fee: '年费待核对', quality: '账本数据待核对', empty: '导入第一份账单', coverage: '账单覆盖待完善', stable: '近期暂无待处理账单',
 };
@@ -137,6 +139,7 @@ async function callTool(id: RpcId, params: Fields, baseUrl: string) {
           cardId: row.card.id, ref: cardRef(index), knownRemainingCents: row.knownRemainingCents,
           formalDaysLeft: row.formalDaysLeft, projectedDaysLeft: row.projectedDaysLeft,
           projectedStatement: row.projectedStatement && { period: row.projectedStatement.period, dueDate: row.projectedStatement.dueDate,
+            originalDueCents: row.projectedStatement.originalDueCents, remainingCents: row.projectedStatement.remainingCents,
             balanceCents: row.projectedStatement.balanceCents, transactionCount: row.projectedStatement.transactionCount,
             deductedRepaymentCents: row.projectedStatement.deductedRepaymentCents },
           openStatements: row.openStatements.map(({ statement, remainingCents, daysLeft }) => ({
@@ -169,7 +172,8 @@ async function callTool(id: RpcId, params: Fields, baseUrl: string) {
         const deepLink = link(`/cards?tab=statements&month=${period}&${target}`, expectedRevision);
         return output(id, `${period} 还款预览：待还 ${money(beforeCents)}，本次 ${money(amountCents)}，还后剩余 ${money(remainingCents)}。`
           + `尚未入账，${confirmation}。\n${deepLink}`, { mode, asOf, expectedRevision, confirmation, deepLink,
-            preview: { statementId, period, dueDate, originalDueCents, beforeCents, amountCents, remainingCents, isPartial } });
+            preview: { statementId, period, dueDate, originalDueCents, deductedRepaymentCents: preview.deductedRepaymentCents,
+              beforeCents, amountCents, remainingCents, isPartial } });
       }
     }
   } catch (cause) {

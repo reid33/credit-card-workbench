@@ -4,7 +4,7 @@ import {
   ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, CreditCard, Layers3, ReceiptText, TrendingUp, Wallet, X,
 } from 'lucide-react';
 import {
-  analyzeSpending, BENEFICIARY_LABELS, CATEGORIES, spendingAccounts, SPENDING_TIERS, type Beneficiary, type Category, type SpendingAnalysis, type SpendingView,
+  analyzeSpending, BENEFICIARY_LABELS, CATEGORIES, shanghaiToday, spendingAccounts, SPENDING_TIERS, type Beneficiary, type Category, type SpendingAnalysis, type SpendingView,
 } from '../domain';
 import { cardLabel, DistributionDonut, Change, colors, Contributions, Meter, percent, SpendingChart } from './analyticsCharts';
 import { LargeExpenses } from './LargeExpenses';
@@ -197,7 +197,7 @@ export function AnalyticsPage() {
     setParams(next, { replace: true });
   }
   const [initialMonth] = useState(() => data.transactions.reduce((latest, row) =>
-    row.type === 'expense' && !row.isWorkAdvance && row.transactionDate > latest ? row.transactionDate : latest, '').slice(0, 7) || new Date().toISOString().slice(0, 7));
+    row.type === 'expense' && !row.isWorkAdvance && row.transactionDate > latest ? row.transactionDate : latest, '').slice(0, 7) || shanghaiToday().slice(0, 7));
   const queryMonth = params.get('month') ?? '';
   const month = /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(queryMonth) ? queryMonth : initialMonth;
   const view = (Object.keys(views) as SpendingView[]).find(key => key === params.get('view')) ?? 'month';

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEMO_DATA, DEMO_TODAY, emptyLedger } from '../storage/demoData';
 import {
   analyzeEntities, analyzeSpending, annualCardValues, buildFinancialProfile, cardAnnualFeeHeadline, formatCents,
-  getFinancialFacts, listWorkBooks, summarizeWorkLedger, type LedgerData, type Transaction,
+  answerLocalQuestion, getFinancialFacts, getToday, listWorkBooks, summarizeWorkLedger, type LedgerData, type Transaction,
 } from './index';
 
 const today = DEMO_TODAY;
@@ -57,6 +57,8 @@ describe('full financial profile', () => {
       savingsRate: `${(cashFlow.savingsRate! * 100).toFixed(1)}%`, formalRemaining: formatCents(repayment.knownRemainingCents),
       projectedRemaining: formatCents(repayment.projectedRemainingCents),
     });
+    expect(profile.decisions.byPriority.P0).toEqual({ 正式账单待还: 2, 银行对账差额: 1 });
+    expect(profile.decisions.byPriority.P2).toMatchObject({ 积分到期: 1, 权益到期: 3 });
     const values = annualCardValues(DEMO_DATA, '2026', today);
     const active = DEMO_DATA.cards.filter(card => card.status === 'active');
     active.forEach((card, i) => {
@@ -117,7 +119,24 @@ describe('full financial profile', () => {
       transaction('other', 500, { type: 'interest', cardId: DEMO_DATA.cards[1].id }), transaction('late', 300, { type: 'late_fee' }),
     ] }, today);
     expect(profile.abnormalFees).toEqual({ recoverableAnnualFees: { count: 1, total: '¥50.00' }, suspectedMiscCount: 1,
-      recurringInterestRisks: [{ ref: 'C01', interestCount: 2, interest: '¥3.05', lateFeeCount: 1, total: '¥6.05', resolved: false }] });
+      pending: '¥111.04', recovered: '¥100.00', resolvedWithoutRefund: '¥0.00',
+      recurringInterestRisks: [{ ref: 'C01', interestCount: 2, interest: '¥3.05', lateFeeCount: 1, total: '¥6.05', status: 'open' }] });
     expect(JSON.stringify(profile)).not.toMatch(/2026|隐私商户|interest1|card-sea/);
+  });
+
+  it('keeps archived debt visible and closed fees out of both advisor and dashboard actions', () => {
+    const data: LedgerData = { ...emptyLedger(), cards: [{ ...first, status: 'archived' }], statements: [DEMO_DATA.statements[0]],
+      transactions: [transaction('closed', 8800, { type: 'annual_fee', feeStatus: 'resolved' }),
+        transaction('waived', 6600, { type: 'annual_fee', feeStatus: 'waived' })] };
+    const { profile, cardRefMap } = buildFinancialProfile(data, today);
+    expect(profile.cards).toHaveLength(0);
+    expect(profile.archivedDebtRisks).toEqual([{ ref: 'C01', formalRemaining: '¥1,986.00', formalDueDate: '2026-12-28', statementCount: 1 }]);
+    expect(cardRefMap.C01).toContain(first.cardName);
+    expect(JSON.stringify(profile)).not.toContain(first.cardName);
+    expect(profile.abnormalFees).toMatchObject({ recoverableAnnualFees: { count: 0, total: '¥0.00' },
+      pending: '¥0.00', resolvedWithoutRefund: '¥88.00', recovered: '¥66.00' });
+    expect(getToday(data, today).decisions.map(item => item.kind)).toEqual(['formal']);
+    expect(answerLocalQuestion(data, today, '综合概览').answer).toContain('已归档卡');
+    expect(answerLocalQuestion(data, today, '异常费用').answer).not.toContain('未退回大额年费');
   });
 });

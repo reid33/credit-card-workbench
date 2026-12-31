@@ -16,18 +16,20 @@ export function TaskList({ rows, close }: { rows: FinancialTask[]; close?: () =>
     {rows.map(row => <Link key={row.id} to={row.targetRoute} onClick={close}
       className={cn('flex items-center gap-2 rounded-xl p-3 text-xs hover:ring-1 hover:ring-current', colors[row.priority])}>
       <strong className="self-start">{row.priority}</strong>
-      <span className="min-w-0 flex-1 break-words"><b className="block">{row.title}</b>
+      <span className="min-w-0 flex-1 break-words"><b className="block">{text(row.title)}</b>
+        {row.status === 'investigating' && <span>待核实</span>}
         {close && <span className="mt-1 block leading-5">{text(row.reason)}</span>}
         {row.dueDate && <span className="mt-1 block opacity-80">{row.dueDate}</span>}</span>
-      {row.amountCents !== undefined && <b className="max-w-[35%] break-all">{formatCents(row.amountCents)}</b>}
+      {row.amountCents !== undefined && !['formal', 'projected', 'annual_fee', 'waiver'].includes(row.kind) &&
+        <b className="max-w-[35%] break-all">{formatCents(row.amountCents)}</b>}
       <ChevronRight size={14} className="shrink-0" />
     </Link>)}
     {!rows.length && <p className="py-3 text-center text-sm text-slate-500">当前没有待办</p>}
   </div>;
 }
 
-export function TaskCenter({ bell = false, overview = false }: { bell?: boolean; overview?: boolean }) {
-  const { tasks = [] } = useLedger();
+export function TaskCenter({ bell = false, overview = false, decisions }: { bell?: boolean; overview?: boolean; decisions?: FinancialTask[] }) {
+  const { tasks = decisions ?? [] } = useLedger();
   const [open, setOpen] = useState(false);
   const [priority, setPriority] = useState<FinancialTask['priority']>();
   const close = () => { setOpen(false); setPriority(undefined); };

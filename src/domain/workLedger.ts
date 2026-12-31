@@ -1,4 +1,5 @@
 import { validDate } from './businessDate';
+import { withJournal } from './journal';
 import { sumCents } from './money';
 import type { IncomeRecord, LedgerData, WorkBook, WorkLedgerEntry, WorkPaymentMethod, WorkStatus } from './types';
 
@@ -59,7 +60,7 @@ export function setWorkAdvance(data: LedgerData, id: string, enabled: boolean, w
     : entries.filter(item => item.expenseKey !== key);
   const next = { ...data, transactions, workEntries };
   summarizeWorkLedger(next);
-  return next;
+  return withJournal(next);
 }
 
 function workExpenses(data: LedgerData, workBookId?: string) {
@@ -174,7 +175,7 @@ export function setWorkStatus(data: LedgerData, key: string, status: WorkStatus,
   }
   const next = { ...data, transactions, workEntries, incomeRecords };
   summarizeWorkLedger(next);
-  return next;
+  return withJournal(next);
 }
 
 export function addWorkEntry(data: LedgerData, item: WorkLedgerEntry): LedgerData {
@@ -201,5 +202,5 @@ export function addWorkEntry(data: LedgerData, item: WorkLedgerEntry): LedgerDat
   }
   const next = { ...data, workEntries: [...entries, savedItem], incomeRecords };
   summarizeWorkLedger(next);
-  return next;
+  return withJournal(next);
 }

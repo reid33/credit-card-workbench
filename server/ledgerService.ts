@@ -57,7 +57,7 @@ function prepare(data: LedgerData, input: Payment, today: string) {
   const { cardId, statementId, period, amountCents, paidDate, dueDate, balanceCents, bankAccountId } = input;
   // The facade checks mutually exclusive targets, account ownership, dates and the current balance.
   return previewRepayment(data, { cardId, statementId, period, amountCents, paidDate, dueDate, balanceCents,
-    bankAccountId, today } as RepaymentInput);
+    remainingAmountAsOfCents: input.remainingAmountAsOfCents, balanceAsOf: input.balanceAsOf, bankAccountId, today } as RepaymentInput);
 }
 
 export class LedgerService {

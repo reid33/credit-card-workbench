@@ -5,12 +5,15 @@ import {
   addWorkBook,
   addWorkEntry,
   applyCopilotPlan,
+  categoryRules,
+  classifyExpense,
   askFinancialAdvisor,
   familyCashFlow,
   listWorkBooks,
   ollamaOrigin,
   parseCopilotCommand,
   parseLocalCopilot,
+  previewCopilotPlan,
   setWorkAdvance,
   summarizeWorkLedger,
 } from './index';
@@ -107,7 +110,14 @@ describe('copilot natural language & multi-book work ledger', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('parses "所有亲密付的，都算在老婆头上", learns rule and retroactively updates matching history', () => {
+  it('rejects an unknown AI book reference instead of replaying the command against a default book', async () => {
+    const response = JSON.stringify({ kind: 'work_transfer', pattern: 'keyword-1', workBookId: 'book-999' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ response })));
+    await expect(parseCopilotCommand('把办公用品采购划入外单位垫付账本', DEMO_DATA, '2026-12-29',
+      { provider: 'local', bookingProvider: 'ollama' })).rejects.toThrow(/单位账本不存在/);
+  });
+
+  it('protects confirmed history until an explicit override and learns only the requested beneficiary', () => {
     const plan = parseLocalCopilot('所有亲密付的，都算在老婆头上', DEMO_DATA, '2026-12-29');
     expect(plan.kind).toBe('learn_rule');
     if (plan.kind !== 'learn_rule') return;
@@ -115,10 +125,55 @@ describe('copilot natural language & multi-book work ledger', () => {
     expect(plan.beneficiary).toBe('spouse');
     expect(plan.matchedIds.length).toBe(3);
 
-    const { next } = applyCopilotPlan(DEMO_DATA, plan, '2026-12-29');
+    const safe = applyCopilotPlan(DEMO_DATA, plan, '2026-12-29');
+    expect(safe.next.transactions).toEqual(DEMO_DATA.transactions);
+    const rule = categoryRules(safe.next).find(r => r.pattern === '亲密付')!;
+    expect(rule.category).toBeUndefined();
+    expect(rule.hitCount).toBe(0);
+    expect(classifyExpense('亲密付-微光咖啡', [rule])).toMatchObject({ category: '餐饮', beneficiary: 'spouse' });
+    expect(classifyExpense('亲密付-星光超市', [rule])).toMatchObject({ category: '购物', beneficiary: 'spouse' });
+    const { next } = applyCopilotPlan(DEMO_DATA, plan, '2026-12-29', true);
     const updated = next.transactions.filter(tx => plan.matchedIds.includes(tx.id));
     expect(updated.every(tx => tx.beneficiary === 'spouse')).toBe(true);
     expect(next.categoryRules?.some(r => r.pattern === '亲密付' && r.beneficiary === 'spouse' && r.hitCount === 3)).toBe(true);
+  });
+
+  it('counts only changes and keeps category, nature and subject independent across repeated teaching', () => {
+    const today = '2026-12-29';
+    const row = { ...DEMO_DATA.transactions[0], merchant: '微光咖啡', reviewStatus: 'auto_pass' as const, category: '购物' as const,
+      categoryConfidence: 'inferred' as const, subjectId: 'car', carCategory: 'energy' as const, spendingNature: 'essential' as const };
+    const data = { ...DEMO_DATA, merchantRules: {}, transactions: [row, { ...row, id: 'manual', reviewStatus: 'manual_pass' as const },
+      { ...row, id: 'work', isWorkAdvance: true }, { ...row, id: 'same', beneficiary: 'spouse' as const }] };
+    const plan = parseLocalCopilot('所有微光咖啡算在老婆头上', data, today);
+    if (plan.kind !== 'learn_rule') throw new Error('expected rule');
+    // The demo's explicit exact merchant rule takes precedence over a new keyword.
+    expect(previewCopilotPlan({ ...data, merchantRules: DEMO_DATA.merchantRules }, plan, today).changedIds).toEqual([]);
+    expect(previewCopilotPlan(data, plan, today)).toMatchObject({ matchedIds: [row.id, 'manual', 'work', 'same'],
+      skippedManualCount: 1, skippedWorkCount: 1, changedIds: [row.id] });
+    const { next } = applyCopilotPlan(data, plan, today);
+    expect(next.transactions[0]).toEqual({ ...row, beneficiary: 'spouse' });
+    expect(next.transactions.slice(1)).toEqual(data.transactions.slice(1));
+    expect(previewCopilotPlan(next, plan, today).changedIds).toEqual([]);
+    const nature = parseLocalCopilot('所有微光咖啡归为长期固定', next, today);
+    const changed = applyCopilotPlan(next, nature, today).next;
+    expect(changed.transactions[0]).toEqual({ ...row, beneficiary: 'spouse', spendingNature: 'recurring' });
+    expect(categoryRules(changed)[0]).toMatchObject({ beneficiary: 'spouse', spendingNature: 'recurring', hitCount: 3 });
+    expect(categoryRules(changed)[0].category).toBeUndefined();
+    const move = parseLocalCopilot('把微光咖啡划入外单位垫付账本', data, today);
+    if (move.kind !== 'work_transfer') throw new Error('expected work transfer');
+    const moved = applyCopilotPlan(data, move, today).next;
+    expect(moved.transactions.map(tx => tx.workBookId)).toEqual(['work-b', undefined, undefined, 'work-b']);
+    expect(() => applyCopilotPlan(data, { ...move, workBookId: 'missing' }, today)).toThrow(/单位账本不存在/);
+  });
+
+  it('learns a subject without borrowing the first category or changing personal attributes', () => {
+    const row = { ...DEMO_DATA.transactions[0], merchant: '车友俱乐部', beneficiary: 'self' as const, spendingNature: 'recurring' as const };
+    const data = { ...DEMO_DATA, transactions: [row] };
+    const plan = parseLocalCopilot('所有车友俱乐部算在爱车上', data, '2026-12-29');
+    const { next } = applyCopilotPlan(data, plan, '2026-12-29');
+    expect(next.transactions[0]).toEqual({ ...row, subjectId: 'car', carCategory: 'other' });
+    expect(categoryRules(next)[0].category).toBeUndefined();
+    expect(classifyExpense('车友俱乐部', categoryRules(next), '其他')).toMatchObject({ category: '其他', subjectId: 'car' });
   });
 
   it('answers entity spending queries accurately from local engine', () => {

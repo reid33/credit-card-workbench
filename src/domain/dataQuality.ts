@@ -1,7 +1,7 @@
 import { validDate } from './accounts';
 import { formatCents, sumCents } from './money';
 import { resolveAnnualFeePolicy } from './tasks';
-import type { LedgerData, Transaction } from './types';
+import type { FeeStatus, LedgerData, Transaction } from './types';
 
 const severityOrder = { critical: 0, warn: 1, info: 2 } as const;
 const issueSeverity = {
@@ -117,6 +117,24 @@ export interface RecurringInterestRisk extends Finding {
 
 const ANNUAL_FEE_THRESHOLD_CENTS = 5000;
 
+/** Accept historical storage values without rewriting the original fee evidence. */
+export function feeState(status?: FeeStatus) {
+  if (!status || status === 'discovered') return 'open';
+  return status === 'pending_check' ? 'investigating' : status;
+}
+
+export function feeBucket(status?: FeeStatus) {
+  const state = feeState(status);
+  if (state === 'refunded' || state === 'waived') return 'recovered';
+  return state === 'resolved' ? 'history' : 'pending';
+}
+
+export function groupFees(rows: Transaction[]) {
+  const groups: Record<ReturnType<typeof feeBucket>, Transaction[]> = { pending: [], history: [], recovered: [] };
+  for (const row of rows) groups[feeBucket(row.feeStatus)].push(row);
+  return groups;
+}
+
 export function diagnoseAbnormalFees(data: LedgerData, today: string) {
   const recoverableAnnualFees: AnnualFeeFinding[] = [];
   const suspectedMiscFees: AnnualFeeFinding[] = [];
@@ -128,7 +146,7 @@ export function diagnoseAbnormalFees(data: LedgerData, today: string) {
   for (const row of data.transactions) {
     if (row.type !== 'annual_fee' && row.type !== 'interest' && row.type !== 'late_fee') continue;
     const { cardId, transactionDate, amountCents, feeStatus } = row;
-    if (transactionDate > today || !validDate(transactionDate) || amountCents <= 0 || feeStatus === 'refunded') continue;
+    if (transactionDate > today || !validDate(transactionDate) || amountCents <= 0 || feeBucket(feeStatus) !== 'pending') continue;
     if (row.type === 'annual_fee') {
       const fee = { transactionId: row.id, cardId, transactionDate, amountCents, feeStatus };
       if (amountCents >= ANNUAL_FEE_THRESHOLD_CENTS) {

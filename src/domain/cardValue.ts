@@ -1,4 +1,5 @@
 import { benefitStatus } from './benefits';
+import { feeBucket } from './dataQuality';
 import { sumCents } from './money';
 import { valuePoints } from './points';
 import { cardAnnualFeeHeadline, generateTasks } from './tasks';
@@ -25,7 +26,7 @@ export function annualCardValues(data: LedgerData, year: string, today: string, 
     const savedCents = actual('benefit');
     const fees = costs.filter(row => row.cardId === card.id);
     const grossCostCents = sumCents(fees.map(row => row.amountCents));
-    const recoveredCents = sumCents(fees.filter(row => row.feeStatus === 'refunded').map(row => row.amountCents));
+    const recoveredCents = sumCents(fees.filter(row => feeBucket(row.feeStatus) === 'recovered').map(row => row.amountCents));
     const netCostCents = grossCostCents - recoveredCents;
     const netCents = cashbackCents + redeemedCents + savedCents - netCostCents;
     const unusedCents = sumCents((data.cardBenefits ?? []).filter(item => item.cardId === card.id).map(item => benefitStatus(item, today).potentialCents));

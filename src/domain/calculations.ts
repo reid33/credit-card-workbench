@@ -19,7 +19,7 @@ export interface MonthlyMetrics {
   categoryTotals: Record<string, number>;
 }
 
-const CONFIRMED: Transaction['reviewStatus'][] = ['auto_pass', 'confirmed'];
+const CONFIRMED: Transaction['reviewStatus'][] = ['auto_pass', 'confirmed', 'manual_pass'];
 
 // ISO calendar days, including day zero, independent of local daylight saving.
 export function daysUntil(today: string, date: string) {
@@ -119,7 +119,8 @@ function calculateStatementRemainingForEvidence(
       statement.remainingAmountAsOfCents - valid.filter((item) => item.paidDate > statement.balanceAsOf!).reduce((total, item) => total + item.amountCents, 0),
     );
   }
-  return Math.max(0, statement.statementBalanceCents - valid.reduce((total, item) => total + item.amountCents, 0));
+  return Math.max(0, statement.statementBalanceCents - (statement.deductedRepaymentCents ?? 0)
+    - valid.reduce((total, item) => total + item.amountCents, 0));
 }
 
 export function calculateStatementPaymentStatus(
@@ -133,7 +134,7 @@ export function calculateStatementPaymentStatus(
   const bankConfirmedRemaining = calculateStatementRemainingForEvidence(statement, valid, 'bank_confirmed');
   if (bankConfirmedRemaining <= 0) return 'bank_confirmed_paid';
   if (totalRemaining <= 0) return 'user_marked_paid';
-  if (valid.length > 0 || (statement.remainingAmountAsOfCents !== undefined && statement.remainingAmountAsOfCents < statement.statementBalanceCents)) return 'partial';
+  if (valid.length > 0 || totalRemaining < statement.statementBalanceCents) return 'partial';
   return 'unpaid';
 }
 
@@ -184,7 +185,7 @@ export function getBatchRevocationDependencies(data: LedgerData, batchId: string
 } {
   const ids = new Set(data.transactions.filter((item) => item.importBatchId === batchId).map((item) => item.id));
   const statementIds = new Set(data.statements.filter((item) => item.importBatchId === batchId).map((item) => item.id));
-  const confirmedCount = data.transactions.filter((item) => ids.has(item.id) && (item.reviewStatus === 'confirmed' || item.isWorkAdvance)).length;
+  const confirmedCount = data.transactions.filter((item) => ids.has(item.id) && (item.reviewStatus === 'confirmed' || item.reviewStatus === 'manual_pass' || item.isWorkAdvance)).length;
   const refundAllocationCount = data.refundAllocations.filter((item) => ids.has(item.refundTransactionId) || ids.has(item.expenseTransactionId)).length;
   const repaymentCount = data.repayments.filter((item) => ids.has(item.statementId) || statementIds.has(item.statementId)).length;
   const batch = data.importBatches.find(item => item.id === batchId);

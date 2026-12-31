@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { generateTasks, type LedgerData, type Transaction } from '../domain';
-import { IndexedDbRepository } from '../storage';
+import { IndexedDbRepository, resetLocalDiskProbe } from '../storage';
 import { DEMO_DATA, DEMO_TODAY, emptyLedger } from '../storage/demoData';
 import { App } from './App';
 
@@ -38,8 +38,42 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  resetLocalDiskProbe();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('refreshes cards on SQLite revisions and ignores an old reload after switching ledgers', async () => {
+  const snapshot = (cardName: string, revision: number) => Response.json({ ...emptyLedger(),
+    cards: [{ ...DEMO_DATA.cards[0], cardName }] }, { headers: { 'X-Ledger-Revision': String(revision) } });
+  let finish!: (response: Response) => void;
+  const delayed = new Promise<Response>(resolve => { finish = resolve; });
+  const demo = Object.assign(new EventTarget(), { close: vi.fn() });
+  const personal = Object.assign(new EventTarget(), { close: vi.fn() });
+  const open = vi.fn().mockReturnValueOnce(demo).mockReturnValueOnce(personal);
+  vi.stubGlobal('EventSource', open);
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ ok: true, storage: 'sqlite' }))
+    .mockResolvedValueOnce(snapshot('初始演示卡', 1)).mockResolvedValueOnce(snapshot('远端更新卡', 2))
+    .mockReturnValueOnce(delayed).mockResolvedValueOnce(snapshot('个人专用卡', 1)));
+  resetLocalDiskProbe();
+  await act(async () => root.render(<App key="sqlite" />));
+  expect(host.textContent).toContain('初始演示卡');
+  const send = (revision: number) => act(async () => {
+    demo.dispatchEvent(new MessageEvent('revision', { data: JSON.stringify({ mode: 'demo', revision }) }));
+  });
+  await send(2);
+  expect(host.textContent).toContain('远端更新卡');
+  await send(3);
+  await click('SpendLens', host);
+  await click('个人模式', host);
+  expect(demo.close).toHaveBeenCalledOnce();
+  expect(open.mock.calls).toEqual([['/api/v2/demo/events'], ['/api/v2/personal/events']]);
+  await act(async () => finish(snapshot('迟到的演示卡', 3)));
+  expect(host.textContent).toContain('个人专用卡');
+  expect(host.textContent).not.toContain('迟到的演示卡');
+  await act(async () => root.render(null));
+  expect(personal.close).toHaveBeenCalledOnce();
 });
 
 it('shows only identity, repayment and fee headline until the user opens the card detail', async () => {

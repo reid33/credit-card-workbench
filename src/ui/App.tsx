@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import { domLayout, LayoutGroup, LazyMotion, m, MotionConfig } from 'motion/react';
-import { IndexedDbRepository, type StorageMode } from '../storage';
+import { IndexedDbRepository, subscribeLocalDiskRevision, type StorageMode } from '../storage';
 import { generateTasks, type LedgerData } from '../domain';
 import { DEMO_DATA, emptyLedger } from '../storage/demoData';
 import { AppShell } from './components';
@@ -146,6 +146,21 @@ function Workspace({ mode, onModeChange, onPrivacy }: { mode: StorageMode; onMod
     void repository.load().then((loaded) => { if (active) setData(loaded); }).catch(() => { if (active) { setData(mode === 'demo' ? DEMO_DATA : emptyLedger()); notify('本地数据库不可用，已使用当前会话数据', 'error'); } }).finally(() => { if (active) setSyncing(false); });
     return () => { active = false; };
   }, [repository]);
+
+  useEffect(() => {
+    if (syncing) return;
+    let active = true;
+    let refresh = Promise.resolve();
+    const unsubscribe = subscribeLocalDiskRevision(mode, () => {
+      // Serialize reads because reload also updates the repository's write revision.
+      refresh = refresh.then(async () => {
+        if (!active) return;
+        const latest = await repository.reload();
+        if (active) setData(latest);
+      }).catch(() => { if (active) notify('账本同步失败，请刷新后重试', 'error'); });
+    });
+    return () => { active = false; unsubscribe(); };
+  }, [mode, repository, syncing]);
 
   const updateData = async (next: LedgerData) => {
     await repository.save(next);

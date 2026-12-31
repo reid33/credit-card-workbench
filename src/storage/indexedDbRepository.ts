@@ -9,7 +9,7 @@ import { withJournal } from '../domain/journal';
 import { auditJournal } from '../domain/auditEngine';
 import { ASSET_CATEGORIES, CNY_RATES, LIQUIDITY_LEVELS, RISK_LEVELS, toCnyCents, valueHolding, withCurrentSnapshot } from '../domain/assets';
 import { DEMO_DATA, DEMO_MONTH, DEMO_TODAY, emptyLedger } from './demoData';
-import { probeLocalDisk, readLocalLedger, readLocalRecovery, writeLocalLedger, writeLocalRecovery } from './localDisk';
+import { probeLocalDisk, readLocalLedgerSnapshot, readLocalRecovery, saveToLocalDisk, writeLocalRecovery } from './localDisk';
 import type { BackupDiff, LedgerRepository, StorageMode } from './repository';
 
 const DB_NAMES: Record<StorageMode, string> = { demo: 'cc_demo_db', personal: 'cc_personal_db' };
@@ -191,6 +191,8 @@ export function calculateBackupDiff(next: LedgerData, current: LedgerData): Back
 export class IndexedDbRepository implements LedgerRepository {
   readonly mode: StorageMode;
   private memory?: LedgerData;
+  // Keep the version of this instance's snapshot, even if another instance reads the same mode.
+  private revision?: number;
   private recoverySnapshot?: string;
 
   constructor(mode: StorageMode) { this.mode = mode; }
@@ -228,9 +230,12 @@ export class IndexedDbRepository implements LedgerRepository {
   async reload(): Promise<LedgerData> {
     const disk = await probeLocalDisk();
     if (disk) {
-      const stored = await readLocalLedger(this.mode);
-      if (stored) this.memory = normalizeLedger(stored);
-      else {
+      const stored = await readLocalLedgerSnapshot(this.mode);
+      if (stored) {
+        this.memory = normalizeLedger(stored.data);
+        this.revision = stored.revision;
+      } else {
+        this.revision = undefined;
         this.memory = this.mode === 'demo' ? clone(DEMO_DATA) : emptyLedger();
         await this.save(this.memory);
       }
@@ -268,7 +273,8 @@ export class IndexedDbRepository implements LedgerRepository {
     const next = clone(data);
     const disk = await probeLocalDisk();
     if (disk) {
-      await writeLocalLedger(this.mode, next);
+      if (disk.storage === 'sqlite' && this.revision === undefined) throw new Error('请先刷新获取最新账本后再保存');
+      this.revision = await saveToLocalDisk(this.mode, next, this.revision);
       this.memory = next;
       return;
     }
@@ -289,7 +295,7 @@ export class IndexedDbRepository implements LedgerRepository {
   async getRecoverySnapshot(): Promise<string | undefined> {
     if (this.recoverySnapshot) return this.recoverySnapshot;
     const disk = await probeLocalDisk();
-    if (disk) {
+    if (disk?.storage === 'local-disk') {
       const snapshot = await readLocalRecovery(this.mode);
       this.recoverySnapshot = snapshot;
       return snapshot;
@@ -328,7 +334,8 @@ export class IndexedDbRepository implements LedgerRepository {
     const diff = calculateBackupDiff(next, currentData);
     this.recoverySnapshot = beforeSnapshot;
     const disk = await probeLocalDisk();
-    if (disk) {
+    // Only the legacy disk service implements /recovery. Keep the SQLite restore point in the browser.
+    if (disk?.storage === 'local-disk') {
       await writeLocalRecovery(this.mode, beforeSnapshot);
     } else {
       const snapshotDb = await this.open();

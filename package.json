@@ -7,8 +7,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "vitest run",
-    "test:watch": "vitest"
+    "server": "esbuild server/httpServer.ts --platform=node --format=esm --bundle --outfile=node_modules/.tmp/ledger-server.mjs && node node_modules/.tmp/ledger-server.mjs",
+    "test": "vitest run --config vite.config.ts --globals",
+    "test:watch": "vitest --config vite.config.ts --globals"
   },
   "dependencies": {
     "@number-flow/react": "^0.6.2",
@@ -21,10 +22,12 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@types/node": "^22.19.15",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
+    "esbuild": "^0.25.12",
     "jsdom": "^25.0.1",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",

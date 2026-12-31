@@ -178,7 +178,7 @@ function Conversation({ turns, pending, close, retry, onFallback }: {
 }
 
 function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void; accountShortcut: boolean; storageKey: string }) {
-  const { data, repository, updateData, notify } = useLedger();
+  const { data, dataRevision, repository, updateData, notify } = useLedger();
   const { hidden, formatCents, text: privateText } = usePrivacy();
   const composer = useRef<HTMLTextAreaElement>(null);
   const conversationId = useRef(0);
@@ -187,13 +187,14 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
   const [turns, setTurns] = useState<ChatTurn[]>(() => readConversation(storageKey));
   const [pendingQuestion, setPendingQuestion] = useState('');
   const [plan, setPlan] = useState<CopilotPlan | null>(null);
+  const [planRevision, setPlanRevision] = useState<number>();
   const [drafts, setDrafts] = useState<BookingDraft[]>([]);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [lastSnapshot, setLastSnapshot] = useState<LedgerData | null>(null);
+  const [undoPoint, setUndoPoint] = useState<{ lastSnapshot: LedgerData; expectedUndoRevision?: number }>();
   const [showConfig, setShowConfig] = useState(false);
   const [aiConfig, setAiConfig] = useState<AiEngineConfig>(readAiConfig);
   const [connection, setConnection] = useState<GeminiConnectionResult | 'testing' | null>(null);
@@ -274,6 +275,7 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
         return;
       }
       setPlan(nextPlan);
+      setPlanRevision(dataRevision);
       setRevision(v => v + 1);
       setDrafts(nextPlan.kind === 'booking' ? nextPlan.drafts : []);
     } catch (reason) {
@@ -297,9 +299,11 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
     setError('');
     setSuccess('');
     try {
+      if (planRevision !== dataRevision) throw new Error('账本已变化，请重新解析预览后再执行');
       const { next, message } = applyCopilotPlan(data, plan, today);
-      await updateData(next);
-      setLastSnapshot(data);
+      await updateData(next, planRevision);
+      // The transport verifies that the receipt is exactly base + 1. A later SSE read is not our receipt.
+      setUndoPoint({ lastSnapshot: data, expectedUndoRevision: planRevision === undefined ? undefined : planRevision + 1 });
       notify(message);
       setSuccess(message);
       setPlan(null);
@@ -312,11 +316,16 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
   }
 
   async function undoLastCopilot() {
-    if (!lastSnapshot || busy) return;
-    setBusy(true);
+    if (!undoPoint || busy) return;
+    const { lastSnapshot, expectedUndoRevision } = undoPoint;
+    setBusy(true); setError(''); setSuccess('');
     try {
-      await updateData(lastSnapshot);
-      setLastSnapshot(null);
+      const loaded = repository.getRevision();
+      if (dataRevision !== expectedUndoRevision || (loaded !== undefined && loaded !== expectedUndoRevision)) {
+        throw new Error('撤销冲突：账本已变化，为保护后续记录，无法还原旧快照');
+      }
+      await updateData(lastSnapshot, expectedUndoRevision);
+      setUndoPoint(undefined);
       setPlan(null); setDrafts([]);
       notify('已撤销上一条智能对话操作');
       setSuccess('已撤销上一条智能对话操作');
@@ -332,8 +341,9 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
     setBusy(true); setError(''); setSuccess('');
     try {
       const id = undo ? batch : `quick-${Date.now()}-${crypto.randomUUID()}`;
-      await updateData(undo ? undoBatch(data, id) : commitDrafts(data, drafts, id));
-      setLastSnapshot(null);
+      if (!undo && planRevision !== dataRevision) throw new Error('账本已变化，请重新解析预览后再入账');
+      await updateData(undo ? undoBatch(data, id) : commitDrafts(data, drafts, id), dataRevision);
+      setUndoPoint(undefined);
       const message = undo ? '整批已撤销，关联还款同步撤回' : `${drafts.length} 笔已一次入账，可在下方整批撤销`;
       notify(message); setSuccess(message); setSelected(undo ? '' : id);
       setText(''); setDrafts([]); setPlan(null);
@@ -537,9 +547,9 @@ function QuickDialog({ close, accountShortcut, storageKey }: { close: () => void
       {success && <p role="status" className="text-sm font-bold text-emerald-700">{privateText(success)}</p>}
       {error && <p role="alert" className="text-sm font-bold text-red-700">{privateText(error)}</p>}
 
-      {!asking && lastSnapshot && (
+      {!asking && undoPoint && (
         <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs">
-          <span className="font-semibold text-amber-900">刚刚执行了一条智能对话修改，可随时一键还原</span>
+          <span className="font-semibold text-amber-900">账本没有后续修改时，可撤销上次智能对话操作</span>
           <Button variant="danger" disabled={locked} onClick={() => void undoLastCopilot()}><Undo2 size={14} />撤销上次对话操作</Button>
         </div>
       )}

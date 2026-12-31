@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -11,6 +11,30 @@ import { isMode, SqliteStore } from './sqliteStore';
 
 const loopback = '127.0.0.1';
 const maxBodyBytes = 32 * 1024 * 1024;
+const capabilities = { revisionEvents: true, serverBackup: true, mailSync: false, pdfImport: false, emlImport: false };
+
+function expectedRevision(req: IncomingMessage) {
+  const header = req.headers['x-expected-revision'];
+  if (typeof header !== 'string' || !/^(0|[1-9]\d*)$/.test(header) || !Number.isSafeInteger(Number(header))) {
+    throw new LedgerError(400, 'INVALID_REVISION');
+  }
+  return Number(header);
+}
+
+interface Access {
+  dist?: string;
+  readToken?: Buffer;
+  writeToken?: Buffer;
+}
+
+function bearerHeader(value?: string) {
+  const token = value?.trim() || undefined;
+  return token ? Buffer.from(`Bearer ${token}`, 'utf8') : undefined;
+}
+
+function matchesBearer(header: Buffer, expected?: Buffer) {
+  return expected !== undefined && header.byteLength === expected.byteLength && timingSafeEqual(header, expected);
+}
 
 function json(res: ServerResponse, data: unknown, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -73,7 +97,7 @@ async function serveSpa(res: ServerResponse, dist: string, pathname: string) {
   } catch { throw new LedgerError(404, 'NOT_FOUND'); }
 }
 
-async function route(req: IncomingMessage, res: ServerResponse, service: LedgerService, dist: string) {
+async function route(req: IncomingMessage, res: ServerResponse, service: LedgerService, { dist, readToken, writeToken }: Access) {
   // A loopback bind alone does not protect a local API against DNS rebinding or cross-site writes.
   const { host, origin } = req.headers;
   const port = req.socket.localPort === 80 ? '' : `:${req.socket.localPort}`;
@@ -83,28 +107,50 @@ async function route(req: IncomingMessage, res: ServerResponse, service: LedgerS
   if (!req.url?.startsWith('/') || req.url.startsWith('//')) throw new LedgerError(400, 'INVALID_PATH');
   const { pathname, searchParams } = new URL(req.url, `http://${host}`);
   const method = req.method;
-  if (method === 'GET' && pathname === '/api/health') {
-    return json(res, { ok: true, storage: 'sqlite', revisions: { personal: service.revision('personal'), demo: service.revision('demo') } });
+  if (readToken || writeToken) {
+    const header = Buffer.from(req.headers.authorization ?? '', 'utf8');
+    const canWrite = matchesBearer(header, writeToken);
+    const canRead = matchesBearer(header, readToken) || canWrite;
+    if (((method === 'PUT' || method === 'POST') && !canWrite)
+      || (method === 'GET' && /^\/api\/(v2|ledger)\//.test(pathname) && !canRead)) {
+      throw new LedgerError(401, 'UNAUTHORIZED');
+    }
   }
-  const ledger = /^\/api\/ledger\/([^/]+)$/.exec(pathname);
+  if (method === 'GET' && pathname === '/api/health') {
+    try {
+      const revisions = { personal: service.revision('personal'), demo: service.revision('demo') };
+      return json(res, { ok: true, ledgerOk: true, storage: 'sqlite', revisions, capabilities });
+    } catch {
+      return json(res, { ok: false, ledgerOk: false, storage: 'sqlite', capabilities }, 503);
+    }
+  }
+  const ledger = /^\/api\/ledger\/([^/]+)(\/recovery)?$/.exec(pathname);
   if (ledger) {
     const mode = ledger[1];
     if (!isMode(mode)) throw new LedgerError(400, 'INVALID_MODE');
+    if (ledger[2]) {
+      if (method === 'GET') {
+        const snapshot = service.readRecovery(mode);
+        if (!snapshot) throw new LedgerError(404, 'NOT_FOUND');
+        return json(res, snapshot);
+      }
+      if (method === 'PUT') {
+        const revision = req.headers['x-expected-revision'] === undefined ? undefined : expectedRevision(req);
+        service.writeRecovery(mode, await body(req), revision);
+        return json(res, { ok: true });
+      }
+      throw new LedgerError(405, 'METHOD_NOT_ALLOWED');
+    }
     if (method === 'GET') {
       const { revision, data } = service.readState(mode);
       res.setHeader('X-Ledger-Revision', revision);
       return json(res, data);
     }
     if (method === 'PUT') {
-      const header = req.headers['x-expected-revision'];
-      if (header !== undefined && (typeof header !== 'string' || !/^(0|[1-9]\d*)$/.test(header) || !Number.isSafeInteger(Number(header)))) {
-        throw new LedgerError(400, 'INVALID_REVISION');
-      }
-      // Legacy callers omit the header. Capture a revision before waiting for the upload.
-      const expectedRevision = header === undefined ? service.revision(mode) : Number(header);
-      const requestId = req.headers['x-request-id'] ?? randomUUID();
-      if (typeof requestId !== 'string') throw new LedgerError(400, 'INVALID_COMMAND');
-      const receipt = service.saveLedgerSnapshotCommand(mode, { expectedRevision, requestId, data: await body(req) });
+      const revision = expectedRevision(req);
+      const requestId = req.headers['x-request-id'];
+      if (typeof requestId !== 'string' || !requestId.trim()) throw new LedgerError(400, 'INVALID_COMMAND');
+      const receipt = service.saveLedgerSnapshotCommand(mode, { expectedRevision: revision, requestId, data: await body(req) });
       res.setHeader('X-Ledger-Revision', receipt.revision);
       return json(res, receipt);
     }
@@ -122,21 +168,29 @@ async function route(req: IncomingMessage, res: ServerResponse, service: LedgerS
       case 'GET fees': return json(res, service.queryFeeFindings(mode, today));
       case 'GET profile': return json(res, service.queryRedactedProfile(mode, today));
       case 'GET events': return events(res, service, mode);
+      case 'POST backup': return json(res, service.createBackup(mode));
       case 'POST repayments/preview': return json(res, service.previewRepaymentCommand(mode, await body(req)));
       case 'POST repayments/commit': return json(res, service.commitRepaymentCommand(mode, await body(req)));
       case 'POST cards/fee-policy': return json(res, service.commitAnnualFeePolicyCommand(mode, await body(req)));
     }
   }
-  if (method === 'GET' && pathname !== '/api' && !pathname.startsWith('/api/')) return serveSpa(res, dist, pathname);
+  if (dist && method === 'GET' && pathname !== '/api' && !pathname.startsWith('/api/')) return serveSpa(res, dist, pathname);
   throw new LedgerError(404, 'NOT_FOUND');
 }
 
-export async function startHttpServer(service: LedgerService, { port = 8787, distDir = resolve('dist') } = {}) {
+export async function startHttpServer(service: LedgerService, {
+  port = 8787, distDir = resolve('dist'), serveStatic = process.env.SPENDLENS_DISABLE_SPA !== '1',
+} = {}) {
+  const access = {
+    dist: serveStatic ? distDir : undefined,
+    readToken: bearerHeader(process.env.SPENDLENS_READ_TOKEN),
+    writeToken: bearerHeader(process.env.SPENDLENS_WRITE_TOKEN),
+  };
   const server = createServer((req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    route(req, res, service, distDir).catch(error => {
+    route(req, res, service, access).catch(error => {
       if (res.headersSent) return res.destroy();
       if (error instanceof LedgerError) {
         if (error.currentRevision !== undefined) res.setHeader('X-Ledger-Revision', String(error.currentRevision));

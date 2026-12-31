@@ -22,12 +22,13 @@ export interface BackupDiff {
 
 export interface LedgerRepository {
   readonly mode: StorageMode;
+  getRevision(): number | undefined;
   load(): Promise<LedgerData>;
-  reload(): Promise<LedgerData>;
-  save(data: LedgerData): Promise<void>;
-  resetDemo(): Promise<LedgerData>;
+  reload(minimumRevision?: number): Promise<LedgerData>;
+  save(data: LedgerData, baseRevision?: number): Promise<void>;
+  resetDemo(baseRevision?: number): Promise<LedgerData>;
   getRecoverySnapshot(): Promise<string | undefined>;
   exportJson(data?: LedgerData): Promise<string>;
   diffBackup(raw: string, current?: LedgerData): Promise<BackupDiff>;
-  importJson(raw: string, current?: LedgerData): Promise<{ data: LedgerData; beforeSnapshot: string; diff: BackupDiff }>;
+  importJson(raw: string, current?: LedgerData, baseRevision?: number): Promise<{ data: LedgerData; beforeSnapshot: string; diff: BackupDiff }>;
 }

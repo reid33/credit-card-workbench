@@ -237,8 +237,9 @@ export function CardTransactionsModal({
 }
 
 export function BatchCardEditorModal({ onClose }: { onClose: () => void }) {
-  const { data, updateData, notify } = useLedger();
-  const activeCards = data.cards.filter(c => c.status === 'active');
+  const { data, dataRevision, updateData, notify } = useLedger();
+  const [baseRevision] = useState(dataRevision);
+  const [activeCards] = useState(() => data.cards.filter(c => c.status === 'active'));
   const [drafts, setDrafts] = useState<Record<string, {
     cardName: string;
     creditLimit: string;
@@ -264,6 +265,7 @@ export function BatchCardEditorModal({ onClose }: { onClose: () => void }) {
   };
 
   async function saveAll() {
+    if (saving) return;
     setSaving(true);
     try {
       const nextCards = data.cards.map(c => {
@@ -283,7 +285,7 @@ export function BatchCardEditorModal({ onClose }: { onClose: () => void }) {
           tags: cleanTags,
         };
       });
-      await updateData({ ...data, cards: nextCards });
+      await updateData({ ...data, cards: nextCards }, baseRevision);
       notify(`已批量更新 ${activeCards.length} 张信用卡的基础资料与年费提醒`);
       onClose();
     } catch (err) {

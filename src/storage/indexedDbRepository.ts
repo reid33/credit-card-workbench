@@ -9,7 +9,8 @@ import { withJournal } from '../domain/journal';
 import { auditJournal } from '../domain/auditEngine';
 import { ASSET_CATEGORIES, CNY_RATES, LIQUIDITY_LEVELS, RISK_LEVELS, toCnyCents, valueHolding, withCurrentSnapshot } from '../domain/assets';
 import { DEMO_DATA, DEMO_MONTH, DEMO_TODAY, emptyLedger } from './demoData';
-import { probeLocalDisk, readLocalLedgerSnapshot, readLocalRecovery, saveToLocalDisk, writeLocalRecovery } from './localDisk';
+import { conflictMessage, createServerBackup, personalSqliteBound, probeLocalDisk, readLocalLedgerSnapshot,
+  readLocalRecovery, saveToLocalDisk, writeLocalRecovery } from './localDisk';
 import type { BackupDiff, LedgerRepository, StorageMode } from './repository';
 
 const DB_NAMES: Record<StorageMode, string> = { demo: 'cc_demo_db', personal: 'cc_personal_db' };
@@ -174,7 +175,8 @@ export function calculateBackupDiff(next: LedgerData, current: LedgerData): Back
     cardsRemoved: countDifference(current.cards, next.cards),
     transactionsAdded: countDifference(next.transactions, current.transactions),
     transactionsRemoved: countDifference(current.transactions, next.transactions),
-    statementsChanged: next.statements.filter((item) => oldStatement.get(item.id) !== JSON.stringify(item)).length,
+    statementsChanged: next.statements.filter((item) => oldStatement.get(item.id) !== JSON.stringify(item)).length
+      + countDifference(current.statements, next.statements),
     assetsAdded: countDifference(next.assets ?? [], current.assets ?? []),
     assetsRemoved: countDifference(current.assets ?? [], next.assets ?? []),
     snapshotCount: next.netWorthSnapshots?.length ?? 0,
@@ -193,9 +195,27 @@ export class IndexedDbRepository implements LedgerRepository {
   private memory?: LedgerData;
   // Keep the version of this instance's snapshot, even if another instance reads the same mode.
   private revision?: number;
+  private sqliteRequired = false;
   private recoverySnapshot?: string;
 
   constructor(mode: StorageMode) { this.mode = mode; }
+
+  getRevision() { return this.revision; }
+
+  // Read both fields together: another pending read/write may have completed since the caller awaited a save.
+  getSnapshot() {
+    if (!this.memory) throw new Error('账本尚未加载');
+    return { data: clone(this.memory), revision: this.revision };
+  }
+
+  private async backend() {
+    const disk = await probeLocalDisk();
+    if (disk?.storage === 'sqlite' || (this.mode === 'personal' && personalSqliteBound())) this.sqliteRequired = true;
+    if (disk?.ledgerOk === false || (this.sqliteRequired && disk?.storage !== 'sqlite')) {
+      throw new Error('SQLite 账本服务不可用，已暂停读写，请重新连接');
+    }
+    return disk;
+  }
 
   get currentMonth() {
     return this.mode === 'demo' ? DEMO_MONTH : this.today.slice(0, 7);
@@ -227,11 +247,12 @@ export class IndexedDbRepository implements LedgerRepository {
     return this.reload();
   }
 
-  async reload(): Promise<LedgerData> {
-    const disk = await probeLocalDisk();
+  async reload(minimumRevision?: number): Promise<LedgerData> {
+    const disk = await this.backend();
     if (disk) {
-      const stored = await readLocalLedgerSnapshot(this.mode);
+      const stored = await readLocalLedgerSnapshot(this.mode, minimumRevision ?? this.revision);
       if (stored) {
+        if ((stored.revision ?? -1) < (this.revision ?? -1)) throw new Error('读取到旧版账本，请重新连接');
         this.memory = normalizeLedger(stored.data);
         this.revision = stored.revision;
       } else {
@@ -261,21 +282,27 @@ export class IndexedDbRepository implements LedgerRepository {
     return clone(this.memory);
   }
 
-  async save(data: LedgerData): Promise<void> {
+  async save(data: LedgerData, baseRevision = this.revision): Promise<void> {
     const normalized = this.forStorage(data);
     // Only a ledger edit advances monthly history. Backup and recovery are read-only.
     const next = data.assets?.length || data.bankAccounts?.length || data.netWorthSnapshots?.length
       ? withCurrentSnapshot(normalized, this.currentMonth) : normalized;
-    await this.persist({ ...next, updatedAt: new Date().toISOString() });
+    await this.persist({ ...next, updatedAt: new Date().toISOString() }, baseRevision);
   }
 
-  private async persist(data: LedgerData) {
+  private async persist(data: LedgerData, baseRevision: number | undefined) {
     const next = clone(data);
-    const disk = await probeLocalDisk();
+    const disk = await this.backend();
     if (disk) {
-      if (disk.storage === 'sqlite' && this.revision === undefined) throw new Error('请先刷新获取最新账本后再保存');
-      this.revision = await saveToLocalDisk(this.mode, next, this.revision);
-      this.memory = next;
+      if (disk.storage === 'sqlite' && (baseRevision === undefined || this.revision === undefined)) {
+        throw new Error('请先刷新获取最新账本后再保存');
+      }
+      const revision = await saveToLocalDisk(this.mode, next, baseRevision);
+      // SSE may already have loaded this commit or a later one before its PUT response arrives.
+      if (this.revision === undefined || (revision !== undefined && revision > this.revision)) {
+        this.revision = revision;
+        this.memory = next;
+      }
       return;
     }
     const db = await this.open();
@@ -293,13 +320,9 @@ export class IndexedDbRepository implements LedgerRepository {
   }
 
   async getRecoverySnapshot(): Promise<string | undefined> {
+    const disk = await this.backend();
+    if (disk) return readLocalRecovery(this.mode);
     if (this.recoverySnapshot) return this.recoverySnapshot;
-    const disk = await probeLocalDisk();
-    if (disk?.storage === 'local-disk') {
-      const snapshot = await readLocalRecovery(this.mode);
-      this.recoverySnapshot = snapshot;
-      return snapshot;
-    }
     const db = await this.open();
     if (!db) return undefined;
     const snapshot = await new Promise<string | undefined>((resolve, reject) => {
@@ -312,10 +335,10 @@ export class IndexedDbRepository implements LedgerRepository {
     return snapshot;
   }
 
-  async resetDemo(): Promise<LedgerData> {
+  async resetDemo(baseRevision = this.revision): Promise<LedgerData> {
     if (this.mode !== 'demo') throw new Error('只有演示库支持重置');
     const data = clone(DEMO_DATA);
-    await this.save(data);
+    await this.save(data, baseRevision);
     return data;
   }
 
@@ -327,29 +350,38 @@ export class IndexedDbRepository implements LedgerRepository {
     return calculateBackupDiff(validateBackup(raw), current ?? await this.load());
   }
 
-  async importJson(raw: string, current?: LedgerData): Promise<{ data: LedgerData; beforeSnapshot: string; diff: BackupDiff }> {
+  async importJson(raw: string, current?: LedgerData, baseRevision = this.revision): Promise<{ data: LedgerData; beforeSnapshot: string; diff: BackupDiff }> {
     const currentData = current ?? await this.load();
+    const expectedRevision = baseRevision ?? this.revision;
     const next = validateBackup(raw);
     const beforeSnapshot = await this.exportJson(currentData);
     const diff = calculateBackupDiff(next, currentData);
-    this.recoverySnapshot = beforeSnapshot;
-    const disk = await probeLocalDisk();
-    // Only the legacy disk service implements /recovery. Keep the SQLite restore point in the browser.
-    if (disk?.storage === 'local-disk') {
-      await writeLocalRecovery(this.mode, beforeSnapshot);
+    const disk = await this.backend();
+    if (disk) {
+      if (disk.storage === 'sqlite') {
+        if (expectedRevision === undefined || expectedRevision !== this.revision) throw new Error(conflictMessage);
+        if (disk.capabilities?.serverBackup) {
+          const backup = await createServerBackup(this.mode);
+          if (backup.revision !== expectedRevision) throw new Error(conflictMessage);
+        }
+      }
+      await writeLocalRecovery(this.mode, beforeSnapshot, expectedRevision);
     } else {
       const snapshotDb = await this.open();
       if (snapshotDb) {
-        await new Promise<void>((resolve, reject) => {
-          const request = snapshotDb.transaction(STORE, 'readwrite').objectStore(STORE).put(beforeSnapshot, SNAPSHOT_KEY);
-          request.onsuccess = () => resolve();
-          request.onerror = () => reject(request.error);
-        });
-        snapshotDb.close();
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const tx = snapshotDb.transaction(STORE, 'readwrite');
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error);
+            tx.objectStore(STORE).put(beforeSnapshot, SNAPSHOT_KEY);
+          });
+        } finally { snapshotDb.close(); }
       }
+      this.recoverySnapshot = beforeSnapshot;
     }
     // Restore the validated journal and historical snapshots verbatim, even for the current month.
-    await this.persist(next);
+    await this.persist(next, expectedRevision);
     return { data: await this.load(), beforeSnapshot, diff };
   }
 }

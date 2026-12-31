@@ -1,10 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import { domLayout, LayoutGroup, LazyMotion, m, MotionConfig } from 'motion/react';
-import { IndexedDbRepository, subscribeLocalDiskRevision, type StorageMode } from '../storage';
+import { conflictMessage, IndexedDbRepository, resetLocalDiskProbe, subscribeLocalDiskRevision, type StorageMode } from '../storage';
 import { generateTasks, type LedgerData } from '../domain';
-import { DEMO_DATA, emptyLedger } from '../storage/demoData';
-import { AppShell } from './components';
+import { emptyLedger } from '../storage/demoData';
+import { AppShell, Button } from './components';
 import { PrivacyContext, readPrivacy, savePrivacy, usePrivacy } from './privacy';
 import { QuickBooking } from './QuickBooking';
 import { DashboardPage } from './DashboardPage';
@@ -134,56 +134,100 @@ export function App() {
 function Workspace({ mode, onModeChange, onPrivacy }: { mode: StorageMode; onModeChange: (mode: StorageMode) => void; onPrivacy: () => void }) {
   const { text } = usePrivacy();
   const repository = useMemo(() => new IndexedDbRepository(mode), [mode]);
-  const [data, setData] = useState<LedgerData>(DEMO_DATA);
-  const [syncing, setSyncing] = useState(true);
+  const [snapshot, setSnapshot] = useState<{ data: LedgerData; revision?: number }>();
+  const data = snapshot?.data ?? emptyLedger();
+  const dataRevision = snapshot?.revision;
+  const [attempt, setAttempt] = useState(0);
+  const [connecting, setConnecting] = useState(true);
+  const [connectionError, setConnectionError] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const ready = !!snapshot;
+  const syncing = (!ready && connecting) || resetting;
   const today = repository.today;
-  const tasks = useMemo(() => syncing ? [] : generateTasks(data, today), [syncing, data, today]);
+  const tasks = useMemo(() => !ready || syncing ? [] : generateTasks(data, today), [ready, syncing, data, today]);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' }>();
 
   useEffect(() => {
-    let active = true;
-    setSyncing(true);
-    void repository.load().then((loaded) => { if (active) setData(loaded); }).catch(() => { if (active) { setData(mode === 'demo' ? DEMO_DATA : emptyLedger()); notify('本地数据库不可用，已使用当前会话数据', 'error'); } }).finally(() => { if (active) setSyncing(false); });
-    return () => { active = false; };
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(undefined), 3200);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const publish = useCallback((loaded: LedgerData) => {
+    const current = repository.getRevision() === undefined ? { data: loaded, revision: undefined } : repository.getSnapshot();
+    setSnapshot(previous => (previous?.revision ?? -1) > (current.revision ?? -1) ? previous : current);
   }, [repository]);
 
   useEffect(() => {
-    if (syncing) return;
     let active = true;
-    let refresh = Promise.resolve();
-    const unsubscribe = subscribeLocalDiskRevision(mode, () => {
-      // Serialize reads because reload also updates the repository's write revision.
-      refresh = refresh.then(async () => {
-        if (!active) return;
-        const latest = await repository.reload();
-        if (active) setData(latest);
-      }).catch(() => { if (active) notify('账本同步失败，请刷新后重试', 'error'); });
-    });
-    return () => { active = false; unsubscribe(); };
-  }, [mode, repository, syncing]);
+    const load = attempt ? repository.reload() : repository.load();
+    void load.then(loaded => {
+      if (!active) return;
+      publish(loaded);
+      setConnectionError('');
+    }).catch(error => {
+      if (active) setConnectionError(error instanceof Error && !(error instanceof TypeError)
+        ? error.message : '账本服务连接失败，请检查本地服务后重新连接');
+    }).finally(() => { if (active) setConnecting(false); });
+    return () => { active = false; };
+  }, [repository, attempt, publish]);
 
-  const updateData = async (next: LedgerData) => {
-    await repository.save(next);
-    setData(await repository.load());
+  useEffect(() => {
+    if (!ready || connecting || resetting || dataRevision === undefined) return;
+    let active = true;
+    const unsubscribe = subscribeLocalDiskRevision(mode, async target => {
+      try {
+        const latest = await repository.reload(target);
+        if (!active) return;
+        publish(latest);
+        setConnectionError('');
+      } catch (error) {
+        if (active) setConnectionError('账本同步失败，当前显示的可能是旧版本');
+        throw error; // The subscription can only acknowledge a completed read.
+      }
+    }, dataRevision); // Only seed the stream with the displayed version when connecting.
+    return () => { active = false; unsubscribe(); };
+  }, [mode, repository, ready, connecting, resetting, publish]);
+
+  const reconnect = () => {
+    resetLocalDiskProbe();
+    setConnecting(true);
+    setAttempt(value => value + 1);
+  };
+  const updateData = async (next: LedgerData, baseRevision = dataRevision) => {
+    if (!ready || (baseRevision === undefined && repository.getRevision() !== undefined)) throw new Error(conflictMessage);
+    try {
+      await repository.save(next, baseRevision);
+      publish(await repository.load());
+    } catch (error) {
+      if (error instanceof TypeError && dataRevision !== undefined) {
+        setConnectionError('无法确认账本写入结果，请重新连接并核对最新数据');
+        throw new Error('无法确认保存结果，请重新连接并核对账本');
+      }
+      if (error instanceof Error && error.message === conflictMessage) setConnectionError(conflictMessage);
+      throw error;
+    }
   };
   const notify = (message: string, tone: 'success' | 'error' = 'success') => {
     setToast({ message, tone });
-    window.setTimeout(() => setToast(undefined), 3200);
   };
   const resetDemo = async () => {
-    if (syncing || !window.confirm('将演示库恢复为初始虚构数据？个人库不会受到影响。')) return;
-    setSyncing(true);
+    if (!ready || syncing || !window.confirm('将演示库恢复为初始虚构数据？个人库不会受到影响。')) return;
+    setResetting(true);
     try {
-      await repository.resetDemo();
-      setData(await repository.load());
+      await repository.resetDemo(dataRevision);
+      publish(await repository.load());
       notify('演示数据已重置');
-    } catch { notify('重置失败，请重试', 'error'); }
-    finally { setSyncing(false); }
+    } catch (error) { notify(error instanceof Error ? error.message : '重置失败，请重试', 'error'); }
+    finally { setResetting(false); }
   };
-  return <LedgerContext.Provider value={{ data, mode, repository, updateData, notify, tasks, onRestored: setData }}>
+  return <LedgerContext.Provider value={{ data, dataRevision, mode, repository, updateData, notify, tasks, onRestored: publish }}>
     <AppShell mode={mode} onModeChange={onModeChange} onResetDemo={resetDemo} syncing={syncing} onPrivacy={onPrivacy}
-      booking={<QuickBooking toolbar />} notifications={<TaskCenter bell />}>
-      {!syncing && <Routes>
+      booking={ready && <QuickBooking toolbar />} notifications={ready && <TaskCenter bell />}>
+      {connectionError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-amber-50 p-4 text-sm font-semibold text-amber-900">
+        <span>{connectionError}</span><Button disabled={connecting} onClick={reconnect}>{connecting ? '连接中…' : '重新连接'}</Button>
+      </div>}
+      {ready && !syncing && <Routes>
         <Route path="/" element={<DashboardPage />} />
         {['/analytics', '/entities', '/ledger'].map(path => <Route key={path} path={path} element={<SpendingCenter />} />)}
         {Object.keys(financeTabs).map(path => <Route key={path} path={path} element={<FinanceCenter />} />)}

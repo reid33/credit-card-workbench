@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEMO_DATA, emptyLedger } from './demoData';
-import { IndexedDbRepository } from './indexedDbRepository';
+import { calculateBackupDiff, IndexedDbRepository } from './indexedDbRepository';
 import { loadFromLocalDisk, probeLocalDisk, resetLocalDiskProbe, saveToLocalDisk, subscribeLocalDiskRevision } from './localDisk';
 
 it('migrates a v2 journal without changing bank documents, snapshots, reviews, allocations or work history', async () => {
@@ -24,6 +24,15 @@ it('previews v3 counts and round-trips all new records without adding samples to
   expect(await repo.load()).toMatchObject({ pointPrograms: [], cardBenefits: [], cardRewards: [] });
   expect((await repo.importJson(raw)).data).toEqual(JSON.parse(raw));
   expect(await repo.exportJson()).toBe(raw);
+});
+
+it('counts deleted, inserted and edited statements once each in restore previews', () => {
+  const [deleted, edited, unchanged] = DEMO_DATA.statements;
+  const current = { ...emptyLedger(), statements: [deleted, edited, unchanged] };
+  expect(calculateBackupDiff(emptyLedger(), current).statementsChanged).toBe(3);
+  const next = { ...current, statements: [unchanged, { ...edited, minimumPaymentCents: edited.minimumPaymentCents + 1 },
+    { ...deleted, id: 'new' }] };
+  expect(calculateBackupDiff(next, current).statementsChanged).toBe(3);
 });
 
 it('rejects inconsistent rewards, references, targets and snapshots before touching the active ledger or recovery copy', async () => {
@@ -50,10 +59,14 @@ describe('local ledger transport', () => {
   const headersAt = (index: number) => new Headers(request.mock.calls[index][1]?.headers);
 
   beforeEach(() => {
+    const items = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => items.set(key, value) });
     vi.stubGlobal('window', { location: { protocol: 'http:' } });
     vi.stubGlobal('fetch', request);
   });
   afterEach(() => {
+    vi.useRealTimers();
     request.mockReset();
     resetLocalDiskProbe();
     vi.unstubAllGlobals();
@@ -117,14 +130,219 @@ describe('local ledger transport', () => {
     expect(await repo.load()).toEqual(original);
   });
 
-  it('guards SQLite imports with the loaded revision without using the legacy recovery route', async () => {
-    request.mockResolvedValueOnce(health()).mockResolvedValueOnce(versioned(8)).mockResolvedValueOnce(versioned(9));
+  it('uses the edit or undo base even after a same-instance SSE reload and refuses stale restore previews', async () => {
+    const newer = { ...emptyLedger(), cards: [DEMO_DATA.cards[1]] };
+    request.mockResolvedValueOnce(health()).mockResolvedValueOnce(versioned(0)).mockResolvedValueOnce(versioned(1))
+      .mockResolvedValueOnce(versioned(2, newer))
+      .mockResolvedValueOnce(Response.json({ code: 'REVISION_CONFLICT', currentRevision: 2 }, { status: 409 }));
+    const repo = new IndexedDbRepository('personal');
+    const initial = await repo.load();
+    await repo.save({ ...initial, cards: [DEMO_DATA.cards[0]] }, 0);
+    const undoBase = repo.getRevision();
+    expect(undoBase).toBe(1);
+    await repo.reload(2);
+    await expect(repo.save(initial, undoBase)).rejects.toThrow('其他窗口');
+    expect(headersAt(4).get('X-Expected-Revision')).toBe('1');
+    await expect(repo.importJson(JSON.stringify(initial), newer, undoBase)).rejects.toThrow('其他窗口');
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(repo.getSnapshot()).toEqual({ data: newer, revision: 2 });
+  });
+
+  it('does not regress on delayed GET or PUT responses after a newer reload', async () => {
+    const newer = { ...emptyLedger(), cards: [DEMO_DATA.cards[0]] };
+    let finishRead!: (response: Response) => void;
+    let finishWrite!: (response: Response) => void;
+    request.mockResolvedValueOnce(health()).mockResolvedValueOnce(versioned(0))
+      .mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { finishWrite = resolve; }))
+      .mockResolvedValueOnce(versioned(2, newer));
+    const repo = new IndexedDbRepository('personal');
+    const initial = await repo.load();
+    const read = repo.reload();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+    const write = repo.save(initial);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+    await repo.reload(2);
+    finishRead(versioned(0));
+    await expect(read).rejects.toThrow('旧版');
+    finishWrite(versioned(1));
+    await write;
+    expect(repo.getSnapshot()).toEqual({ data: newer, revision: 2 });
+  });
+
+  it('fails closed on cold start after personal SQLite binding and re-probes when service returns', async () => {
+    const open = vi.fn();
+    vi.stubGlobal('indexedDB', { open });
+    request.mockResolvedValueOnce(health()).mockResolvedValueOnce(versioned(0));
+    await new IndexedDbRepository('personal').load();
+    expect(localStorage.getItem('spendlens:personal-sqlite-bound')).toBe('1');
+    resetLocalDiskProbe();
+    const cold = new IndexedDbRepository('personal');
+    request.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(Response.json({ ok: true, storage: 'local-disk' }));
+    await expect(cold.load()).rejects.toThrow('重新连接');
+    await expect(cold.save(emptyLedger())).rejects.toThrow('SQLite');
+    await expect(cold.getRecoverySnapshot()).rejects.toThrow('SQLite');
+    expect(open).not.toHaveBeenCalled();
+    resetLocalDiskProbe();
+    request.mockResolvedValueOnce(health()).mockResolvedValueOnce(versioned(3));
+    await cold.reload();
+    expect(cold.getRevision()).toBe(3);
+  });
+
+  it('recognizes an unavailable SQLite gateway on first use, including a 503, without caching a failed probe', async () => {
+    const unavailable = { gatewayOk: true, ledgerOk: false, storage: 'sqlite' };
+    request.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(Response.json(unavailable))
+      .mockResolvedValueOnce(Response.json(unavailable, { status: 503 })).mockResolvedValueOnce(health())
+      .mockResolvedValueOnce(versioned(7));
+    expect(await probeLocalDisk()).toBeNull();
+    expect(await probeLocalDisk()).toMatchObject({ ...unavailable, ok: false });
+    const repo = new IndexedDbRepository('demo');
+    await expect(repo.load()).rejects.toThrow('SQLite');
+    await repo.reload();
+    expect(repo.getRevision()).toBe(7);
+    expect(localStorage.getItem('spendlens:personal-sqlite-bound')).toBeNull();
+  });
+
+  it('creates a checked SQLite backup and durable recovery point before committing at the preview base', async () => {
+    const original = emptyLedger();
+    request.mockResolvedValueOnce(Response.json({ ok: true, storage: 'sqlite', capabilities: { serverBackup: true } }))
+      .mockResolvedValueOnce(versioned(8, original))
+      .mockResolvedValueOnce(Response.json({ ok: true, fileName: 'personal.db', sizeBytes: 4096, revision: 8, createdAt: original.updatedAt }))
+      .mockResolvedValueOnce(Response.json({ ok: true })).mockResolvedValueOnce(versioned(9)).mockResolvedValueOnce(Response.json(original));
     const repo = new IndexedDbRepository('personal');
     const restored = await repo.importJson(JSON.stringify({ ...emptyLedger(), cards: [DEMO_DATA.cards[0]] }));
     expect(restored.data.cards).toHaveLength(1);
-    expect(JSON.parse((await repo.getRecoverySnapshot())!).cards).toEqual([]);
-    expect(request.mock.calls[2][0]).toBe('/api/ledger/personal');
-    expect(headersAt(2).get('X-Expected-Revision')).toBe('8');
+    expect(JSON.parse((await new IndexedDbRepository('personal').getRecoverySnapshot())!)).toEqual(original);
+    expect(request.mock.calls.slice(2).map(([url, options]) => [url, options?.method ?? 'GET'])).toEqual([
+      ['/api/v2/personal/backup', 'POST'], ['/api/ledger/personal/recovery', 'PUT'],
+      ['/api/ledger/personal', 'PUT'], ['/api/ledger/personal/recovery', 'GET'],
+    ]);
+    expect(request.mock.calls[3][1]?.body).toBe(restored.beforeSnapshot);
+    for (const index of [3, 4]) expect(headersAt(index).get('X-Expected-Revision')).toBe('8');
+    expect(repo.getRevision()).toBe(9);
+  });
+
+  it('never replaces the live ledger if server-side recovery fails', async () => {
+    request.mockResolvedValueOnce(health()).mockResolvedValueOnce(versioned(8))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }));
+    const repo = new IndexedDbRepository('personal');
+    await expect(repo.importJson(JSON.stringify(emptyLedger()))).rejects.toThrow('恢复快照失败');
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(repo.getRevision()).toBe(8);
+  });
+
+  it('keeps the preview base when a remote commit lands while the recovery point is being saved', async () => {
+    let saved!: (response: Response) => void;
+    const remote = { ...emptyLedger(), cards: [DEMO_DATA.cards[0]] };
+    request.mockResolvedValueOnce(health()).mockResolvedValueOnce(versioned(3))
+      .mockReturnValueOnce(new Promise(resolve => { saved = resolve; })).mockResolvedValueOnce(versioned(4, remote))
+      .mockResolvedValueOnce(Response.json({ code: 'REVISION_CONFLICT', currentRevision: 4 }, { status: 409 }));
+    const repo = new IndexedDbRepository('personal');
+    const original = await repo.load();
+    const restore = repo.importJson(JSON.stringify(emptyLedger()), original, 3);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+    await repo.reload(4);
+    saved(Response.json({ ok: true }));
+    await expect(restore).rejects.toThrow('其他窗口');
+    expect(headersAt(4).get('X-Expected-Revision')).toBe('3');
+    expect(repo.getSnapshot()).toEqual({ data: remote, revision: 4 });
+  });
+
+  it('aborts before replacing the recovery point if a server backup cannot be verified', async () => {
+    request.mockResolvedValueOnce(Response.json({ ok: true, storage: 'sqlite', capabilities: { serverBackup: true } }))
+      .mockResolvedValueOnce(versioned(0)).mockResolvedValueOnce(Response.json({ ok: true, revision: 0 }));
+    const repo = new IndexedDbRepository('personal');
+    await expect(repo.importJson(JSON.stringify(emptyLedger()))).rejects.toThrow('备份回执无效');
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/health', '/api/ledger/personal', '/api/v2/personal/backup']);
+    expect(repo.getRevision()).toBe(0);
+  });
+
+  it('retries the same SSE revision after a failed read and a replica lag, then ignores applied events', async () => {
+    vi.useFakeTimers();
+    const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+    vi.stubGlobal('EventSource', vi.fn(() => stream));
+    request.mockResolvedValueOnce(health()).mockResolvedValueOnce(versioned(7))
+      .mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(versioned(7)).mockResolvedValueOnce(versioned(8));
+    const repo = new IndexedDbRepository('demo');
+    await repo.load();
+    const refresh = vi.fn(async (target: number) => { await repo.reload(target); });
+    const stop = subscribeLocalDiskRevision('demo', refresh);
+    await probeLocalDisk();
+    const send = (revision: number) => stream.dispatchEvent(new MessageEvent('revision', { data: JSON.stringify({ mode: 'demo', revision }) }));
+    send(8);
+    await vi.runAllTimersAsync();
+    expect(refresh.mock.calls).toEqual([[8], [8], [8]]);
+    expect(repo.getRevision()).toBe(8);
+    send(7); send(8);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    send(9);
+    await vi.advanceTimersByTimeAsync(0);
+    stop();
+    await vi.runAllTimersAsync();
+    expect(refresh).toHaveBeenCalledTimes(4);
+  });
+
+  it('coalesces newer SSE events during a read and bounds retries without discarding the failed revision', async () => {
+    vi.useFakeTimers();
+    const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+    vi.stubGlobal('EventSource', vi.fn(() => stream));
+    request.mockResolvedValueOnce(health());
+    const refresh = vi.fn<(revision: number) => Promise<void>>().mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new Error('offline'));
+    const stop = subscribeLocalDiskRevision('demo', refresh, 7);
+    await probeLocalDisk();
+    const send = (revision: number) => stream.dispatchEvent(new MessageEvent('revision', { data: JSON.stringify({ mode: 'demo', revision }) }));
+    send(8); send(9); send(10);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await vi.runAllTimersAsync();
+    expect(refresh.mock.calls).toEqual([[8], [10], [10], [10], [10]]);
+    refresh.mockResolvedValue(undefined);
+    send(10);
+    await vi.runAllTimersAsync();
+    send(10);
+    expect(refresh).toHaveBeenCalledTimes(6);
+    stop();
+  });
+
+  it.each(['focus', 'visibilitychange'])('recovers the unapplied SSE revision on %s after exhausting backoff', async event => {
+    vi.useFakeTimers();
+    const view = Object.assign(new EventTarget(), { location: { protocol: 'http:' } });
+    const page = Object.assign(new EventTarget(), { visibilityState: 'hidden' });
+    const removeFocus = vi.spyOn(view, 'removeEventListener');
+    const removeVisibility = vi.spyOn(page, 'removeEventListener');
+    vi.stubGlobal('window', view);
+    vi.stubGlobal('document', page);
+    const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+    vi.stubGlobal('EventSource', vi.fn(() => stream));
+    request.mockResolvedValueOnce(health()).mockResolvedValueOnce(versioned(7));
+    // The first GET and all three scheduled retries fail without another SSE notification.
+    for (let i = 0; i < 4; i++) request.mockRejectedValueOnce(new Error('offline'));
+    const remote = { ...emptyLedger(), cards: [DEMO_DATA.cards[0]] };
+    request.mockResolvedValueOnce(versioned(8, remote));
+    const repo = new IndexedDbRepository('demo');
+    await repo.load();
+    const refresh = vi.fn((revision: number) => repo.reload(revision));
+    const stop = subscribeLocalDiskRevision('demo', refresh);
+    await probeLocalDisk();
+    stream.dispatchEvent(new MessageEvent('revision', { data: JSON.stringify({ mode: 'demo', revision: 8 }) }));
+    await vi.runAllTimersAsync();
+    expect(repo.getRevision()).toBe(7);
+    page.dispatchEvent(new Event('visibilitychange'));
+    expect(refresh.mock.calls).toEqual([[8], [8], [8], [8]]);
+
+    page.visibilityState = 'visible';
+    const target = event === 'focus' ? view : page;
+    target.dispatchEvent(new Event(event));
+    target.dispatchEvent(new Event(event)); // Already reading.
+    await vi.runAllTimersAsync();
+    expect(repo.getSnapshot()).toEqual({ revision: 8, data: remote });
+    view.dispatchEvent(new Event('focus'));
+    page.dispatchEvent(new Event('visibilitychange'));
+    expect(refresh.mock.calls).toEqual([[8], [8], [8], [8], [8]]);
+    stop();
+    expect(removeFocus).toHaveBeenCalledWith('focus', expect.any(Function));
+    expect(removeVisibility).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
   });
 
   it('filters SSE reconnects, wrong modes and bad events, without granting a stale ledger a newer write base', async () => {

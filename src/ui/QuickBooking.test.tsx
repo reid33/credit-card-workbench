@@ -34,8 +34,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render(mode: StorageMode = 'demo', hidden = false) {
-  const value = { data: DEMO_DATA, repository: new IndexedDbRepository(mode), mode, updateData, notify: vi.fn() };
+async function render(mode: StorageMode = 'demo', hidden = false, dataRevision?: number) {
+  const value = { data: DEMO_DATA, dataRevision, repository: new IndexedDbRepository(mode), mode, updateData, notify: vi.fn() };
   await act(async () => root.render(<MemoryRouter><LedgerContext.Provider value={value}>
     <PrivacyContext.Provider value={hidden}><QuickBooking toolbar /></PrivacyContext.Provider>
   </LedgerContext.Provider></MemoryRouter>));
@@ -102,8 +102,27 @@ describe('QuickBooking financial director', () => {
     expect(dialog().textContent).not.toMatch(/撤销上次对话操作|确认执行/);
     await click('记一笔 / 教规则');
     await click('撤销上次对话操作');
-    expect(updateData).toHaveBeenLastCalledWith(DEMO_DATA);
+    expect(updateData).toHaveBeenLastCalledWith(DEMO_DATA, undefined);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 2])('only undoes an intelligent edit at its own committed revision (current: %i)', async revision => {
+    await render('demo', false, 0);
+    await click('快速记账');
+    await click('记一笔 / 教规则');
+    await fill('所有亲密付算在老婆头上');
+    await click('解析预览');
+    await click('确认执行');
+    expect(updateData).toHaveBeenCalledWith(expect.objectContaining({ categoryRules: expect.any(Array) }), 0);
+    await render('demo', false, revision);
+    await click('撤销上次对话操作');
+    if (revision === 1) {
+      expect(updateData).toHaveBeenLastCalledWith(DEMO_DATA, 1);
+      expect(dialog().textContent).toContain('已撤销');
+    } else {
+      expect(updateData).toHaveBeenCalledTimes(1);
+      expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('撤销冲突');
+    }
   });
 
   it('enables Gemini on key entry, tests without financial data and resets diagnostics after edits', async () => {

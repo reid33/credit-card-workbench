@@ -1,4 +1,5 @@
-import { mkdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -201,6 +202,57 @@ export class SqliteStore {
 
   backupToFile(mode: StorageMode, destPath: string) {
     this.connection(mode).prepare('VACUUM INTO ?').run(resolve(destPath));
+  }
+
+  private managedDirectory(name: 'backups' | 'recovery') {
+    const path = join(this.directory, name);
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    if (!lstatSync(path).isDirectory()) throw new Error('账本目录无效');
+    return path;
+  }
+
+  createBackup(mode: StorageMode) {
+    if (!isMode(mode)) throw new Error('无效的账本模式');
+    const createdAt = new Date().toISOString();
+    const fileName = `${mode}-${createdAt.replace(/:/g, '-')}-${randomUUID()}.db`;
+    const path = join(this.managedDirectory('backups'), fileName);
+    const temporary = `${path}.tmp`;
+    try {
+      this.backupToFile(mode, temporary);
+      const copy = new sqlite.DatabaseSync(temporary, { readOnly: true });
+      let revision: number;
+      try {
+        if (copy.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') throw new Error('备份完整性校验失败');
+        // A second process may already have advanced the source since VACUUM completed.
+        revision = Number(copy.prepare('SELECT revision FROM ledger_meta WHERE mode=?').get(mode)?.revision);
+        if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('备份版本无效');
+      } finally { copy.close(); }
+      const sizeBytes = statSync(temporary).size;
+      renameSync(temporary, path);
+      return { ok: true, fileName, createdAt, revision, sizeBytes };
+    } finally { rmSync(temporary, { force: true }); }
+  }
+
+  private recoveryPath(mode: StorageMode) {
+    if (!isMode(mode)) throw new Error('无效的账本模式');
+    return join(this.managedDirectory('recovery'), `${mode}.json`);
+  }
+
+  readRecovery(mode: StorageMode): LedgerData | undefined {
+    const path = this.recoveryPath(mode);
+    const file = lstatSync(path, { throwIfNoEntry: false });
+    if (!file) return undefined;
+    if (!file.isFile()) throw new Error('恢复快照无效');
+    return JSON.parse(readFileSync(path, 'utf8'));
+  }
+
+  writeRecovery(mode: StorageMode, data: LedgerData) {
+    const path = this.recoveryPath(mode);
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temporary, JSON.stringify(data), { flag: 'wx', mode: 0o600, flush: true });
+      renameSync(temporary, path);
+    } finally { rmSync(temporary, { force: true }); }
   }
 
   close() {

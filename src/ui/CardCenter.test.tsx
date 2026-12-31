@@ -6,6 +6,7 @@ import { generateTasks, type LedgerData, type Transaction } from '../domain';
 import { IndexedDbRepository, resetLocalDiskProbe } from '../storage';
 import { DEMO_DATA, DEMO_TODAY, emptyLedger } from '../storage/demoData';
 import { App } from './App';
+import * as ledgerContext from './context';
 
 vi.mock('recharts', async original => ({ ...await original<typeof import('recharts')>(), ResponsiveContainer: () => null }));
 
@@ -74,6 +75,127 @@ it('refreshes cards on SQLite revisions and ignores an old reload after switchin
   expect(host.textContent).not.toContain('迟到的演示卡');
   await act(async () => root.render(null));
   expect(personal.close).toHaveBeenCalledOnce();
+});
+
+it('blocks editing on a disconnected personal SQLite cold start and reconnects in place', async () => {
+  const storage = new Map([['spendlens.storage.mode', 'personal'], ['spendlens:personal-sqlite-bound', '1']]);
+  vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key), setItem: vi.fn() });
+  const request = vi.fn<typeof fetch>().mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(Response.json({ ok: true, ledgerOk: true, storage: 'sqlite' }))
+    .mockResolvedValueOnce(Response.json({ ...emptyLedger(), cards: [DEMO_DATA.cards[0]] }, { headers: { 'X-Ledger-Revision': '0' } }));
+  vi.stubGlobal('fetch', request);
+  resetLocalDiskProbe();
+  await act(async () => root.render(<App key="cold" />));
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('SQLite');
+  expect(host.querySelector('[aria-label="快速记账"]')).toBeNull();
+  expect(host.textContent).not.toContain('新增卡片');
+  await click('重新连接');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.textContent).toContain(DEMO_DATA.cards[0].cardName);
+  expect(request.mock.calls.map(([path]) => path)).toEqual(['/api/health', '/api/health', '/api/ledger/personal']);
+});
+
+it('defaults an old updateData closure to its rendered revision after SSE advances the repository', async () => {
+  const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal('EventSource', vi.fn(() => stream));
+  const remote = { ...emptyLedger(), cards: [DEMO_DATA.cards[0]] };
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ok: true, storage: 'sqlite' }))
+    .mockResolvedValueOnce(Response.json(emptyLedger(), { headers: { 'X-Ledger-Revision': '0' } }))
+    .mockResolvedValueOnce(Response.json(remote, { headers: { 'X-Ledger-Revision': '1' } }))
+    .mockResolvedValueOnce(Response.json({ code: 'REVISION_CONFLICT', currentRevision: 1 }, { status: 409 }));
+  vi.stubGlobal('fetch', request);
+  resetLocalDiskProbe();
+  const views = vi.spyOn(ledgerContext, 'useLedger');
+  await act(async () => root.render(<App key="default-revision" />));
+  const original = views.mock.results[0].value;
+  expect(original.dataRevision).toBe(0);
+  const edit = { ...original.data, cards: [DEMO_DATA.cards[1]] };
+  await act(async () => {
+    stream.dispatchEvent(new MessageEvent('revision', { data: JSON.stringify({ mode: 'demo', revision: 1 }) }));
+  });
+  expect(original.repository.getRevision()).toBe(1);
+  await act(async () => { await expect(original.updateData(edit)).rejects.toThrow('其他窗口'); });
+  const [url, put] = request.mock.calls[3];
+  expect([url, put?.method]).toEqual(['/api/ledger/demo', 'PUT']);
+  expect(new Headers(put?.headers).get('X-Expected-Revision')).toBe('0');
+  expect(original.repository.getSnapshot()).toEqual({ data: remote, revision: 1 });
+  expect(host.textContent).toContain(remote.cards[0].cardName);
+});
+
+it('keeps the batch draft and its original revision across an SSE update and a rejected save', async () => {
+  const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal('EventSource', vi.fn(() => stream));
+  const state = (revision: number) => Response.json({ ...emptyLedger(), cards: DEMO_DATA.cards.slice(0, revision) },
+    { headers: { 'X-Ledger-Revision': String(revision) } });
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ok: true, storage: 'sqlite' }))
+    .mockResolvedValueOnce(state(1)).mockResolvedValueOnce(state(2))
+    .mockResolvedValueOnce(Response.json({ code: 'REVISION_CONFLICT', currentRevision: 2 }, { status: 409 }));
+  vi.stubGlobal('fetch', request);
+  resetLocalDiskProbe();
+  await act(async () => root.render(<App key="batch-conflict" />));
+  await click('批量编辑');
+  const draft = host.querySelector<HTMLInputElement>('input[placeholder="卡片全称"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(draft, '尚未保存的卡名');
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+    stream.dispatchEvent(new MessageEvent('revision', { data: JSON.stringify({ mode: 'demo', revision: 2 }) }));
+  });
+  expect(host.textContent).toContain(DEMO_DATA.cards[1].cardName);
+  await click('保存全部卡片设置');
+  expect(new Headers(request.mock.calls[3][1]?.headers).get('X-Expected-Revision')).toBe('1');
+  expect(host.contains(draft)).toBe(true);
+  expect(draft.value).toBe('尚未保存的卡名');
+  expect(host.textContent).toContain('其他窗口');
+  expect(host.textContent).not.toContain('已批量更新');
+});
+
+it('keeps an edited card open until a real write succeeds, even on a failed first attempt', async () => {
+  const save = vi.spyOn(IndexedDbRepository.prototype, 'save').mockRejectedValueOnce(new Error('磁盘写入失败'));
+  await click(DEMO_DATA.cards[0].cardName, host);
+  await click('编辑', host.querySelector('[role="dialog"]')!);
+  const draft = host.querySelector<HTMLInputElement>('input[placeholder="例如：臻享白金卡"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(draft, '保留的草稿');
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click('保存', host.querySelector('[role="dialog"]')!);
+  expect(save).toHaveBeenCalledOnce();
+  expect(host.querySelector('[role="dialog"]')?.contains(draft)).toBe(true);
+  expect(draft.value).toBe('保留的草稿');
+  expect(host.textContent).toContain('磁盘写入失败');
+  expect(host.textContent).not.toContain('卡片资料已更新');
+  await click('保存', host.querySelector('[role="dialog"]')!);
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(host.textContent).toContain('卡片资料已更新');
+  expect(host.textContent).toContain('保留的草稿');
+});
+
+it('shows SQLite capabilities and requires a new recovery preview after another write', async () => {
+  const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal('EventSource', vi.fn(() => stream));
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ok: true, ledgerOk: true, storage: 'sqlite',
+    capabilities: { revisionEvents: true, serverBackup: true } }))
+    .mockResolvedValueOnce(Response.json(emptyLedger(), { headers: { 'X-Ledger-Revision': '0' } }))
+    .mockResolvedValueOnce(Response.json({ ok: true, revision: 0, fileName: 'demo-copy.db', sizeBytes: 8192, createdAt: DEMO_DATA.updatedAt }))
+    .mockResolvedValueOnce(Response.json(emptyLedger()))
+    .mockResolvedValueOnce(Response.json(DEMO_DATA, { headers: { 'X-Ledger-Revision': '1' } }));
+  vi.stubGlobal('fetch', request);
+  resetLocalDiskProbe();
+  window.history.replaceState(null, '', '/#/import?tab=backup');
+  await act(async () => root.render(<App key="backup" />));
+  expect(host.textContent).toContain('SQLite · 虚构演示 · 版本 0');
+  expect(host.textContent).not.toMatch(/demo-ledger.json|每日自动备份/);
+  await click('创建服务端 SQLite 备份');
+  expect(request.mock.calls[2]).toEqual(['/api/v2/demo/backup', { method: 'POST' }]);
+  expect(host.textContent).toContain('demo-copy.db');
+  await click('预览上次恢复前快照');
+  expect(host.textContent).toContain('确认恢复');
+  await act(async () => { stream.dispatchEvent(new MessageEvent('revision', { data: JSON.stringify({ mode: 'demo', revision: 1 }) })); });
+  expect(host.textContent).toContain('预览后账本已变化');
+  expect(host.textContent).not.toContain('确认恢复');
+  await click('重新预览');
+  expect(host.textContent).toContain(`账单变化 ${DEMO_DATA.statements.length}`);
+  expect(request).toHaveBeenCalledTimes(5);
 });
 
 it('shows only identity, repayment and fee headline until the user opens the card detail', async () => {

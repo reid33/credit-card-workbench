@@ -22,10 +22,11 @@ import type { Card, Category, CoverageStatus, LedgerData, ProjectedStatement, Re
 import { importedReviewStatus, parseImportedRows, parseMarkdownTable, rowsToTransactions, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
 import { useLedger } from './context';
 import { usePrivacy } from './privacy';
-import { probeLocalDisk, type BackupDiff, type LocalDiskHealth } from '../storage';
+import { createServerBackup, probeLocalDisk, type BackupDiff, type LocalDiskHealth } from '../storage';
 import { Badge, Button, CardIdentity, CardSurface, CoverageBadge, EmptyState, Field, Modal, Money, PaymentStatusBadge, SectionHeading, StatusBadge, TableWrap, cn, formatTransactionType, inputClass } from './components';
 
 const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+const saveError = (reason: unknown) => reason instanceof Error ? `保存失败：${reason.message}` : '保存失败，请重试';
 
 function cardName(data: LedgerData, id: string) { const card = data.cards.find((item) => item.id === id); return card ? `${card.bankName} · ${card.cardName} · ${card.last4}` : '未知卡片'; }
 
@@ -39,16 +40,39 @@ function CardForm({ initial, onSave, onClose }: { initial?: Card; onSave: (state
 }
 
 export function CardsPage() {
-  const { data, updateData, notify, repository } = useLedger();
-  const [showForm, setShowForm] = useState(false);
+  const { data, dataRevision, updateData, notify, repository } = useLedger();
+  const [editor, setEditor] = useState<{ card?: Card; baseRevision?: number }>();
+  const [saving, setSaving] = useState(false);
   const [showBatchEdit, setShowBatchEdit] = useState(false);
-  const [editing, setEditing] = useState<Card>();
-  const [inspecting, setInspecting] = useState<Card>();
+  const [inspectingId, setInspectingId] = useState<string>();
+  const inspecting = data.cards.find(card => card.id === inspectingId);
   const [showArchived, setShowArchived] = useState(false);
   const facts = useMemo(() => getFinancialFacts(data, repository.today), [data, repository.today]);
   const [paidStatementId, setPaidStatementId] = useState<string>();
-  const saveCard = (form: CardFormState) => { const card: Card = { ...editing, id: editing?.id ?? uid('card'), bankName: form.bankName, cardName: form.cardName, last4: form.last4, creditLimitCents: Math.round(Number(form.creditLimit || 0) * 100), billingDay: Number(form.billingDay) || undefined, dueDay: Number(form.dueDay) || undefined, annualFeeMonth: Number(form.annualFeeMonth) || undefined, waiverRuleText: form.waiverRuleText || undefined, waiverManualProgress: editing?.waiverManualProgress, tags: form.tags.split(',').map((tag) => tag.trim()).filter(Boolean), status: editing?.status ?? 'active', themeColor: form.themeColor }; void updateData({ ...data, cards: editing ? data.cards.map((item) => item.id === card.id ? card : item) : [...data.cards, card] }); setShowForm(false); setEditing(undefined); notify(editing ? '卡片资料已更新' : '卡片已新增'); };
-  const archive = async (card: Card) => { await updateData({ ...data, cards: data.cards.map((item) => item.id === card.id ? { ...item, status: item.status === 'archived' ? 'active' : 'archived' } : item) }); notify(card.status === 'archived' ? '卡片已恢复' : '卡片已归档，历史流水仍保留'); };
+  const saveCard = async (form: CardFormState) => {
+    if (!editor || saving) return;
+    const editing = editor.card;
+    setSaving(true);
+    try {
+      const card: Card = { ...editing, id: editing?.id ?? uid('card'), bankName: form.bankName, cardName: form.cardName,
+        last4: form.last4, creditLimitCents: Math.round(Number(form.creditLimit || 0) * 100),
+        billingDay: Number(form.billingDay) || undefined, dueDay: Number(form.dueDay) || undefined,
+        annualFeeMonth: Number(form.annualFeeMonth) || undefined, waiverRuleText: form.waiverRuleText || undefined,
+        tags: form.tags.split(',').map(tag => tag.trim()).filter(Boolean), status: editing?.status ?? 'active', themeColor: form.themeColor };
+      const cards = editing ? data.cards.map(item => item.id === card.id ? card : item) : [...data.cards, card];
+      await updateData({ ...data, cards }, editor.baseRevision);
+      setEditor(undefined);
+      notify(editing ? '卡片资料已更新' : '卡片已新增');
+    } catch (error) { notify(saveError(error), 'error'); }
+    finally { setSaving(false); }
+  };
+  const archive = async (card: Card) => {
+    try {
+      await updateData({ ...data, cards: data.cards.map(item => item.id === card.id
+        ? { ...item, status: item.status === 'archived' ? 'active' : 'archived' } : item) }, dataRevision);
+      notify(card.status === 'archived' ? '卡片已恢复' : '卡片已归档，历史流水仍保留');
+    } catch (error) { notify(saveError(error), 'error'); }
+  };
   const visible = facts.repayment.cards.filter(row => showArchived || row.card.status === 'active' || row.totalDueCents > 0);
   const archived = showArchived ? data.cards.filter(card => card.status === 'archived' && !visible.some(row => row.card.id === card.id)) : [];
   return <div className="space-y-6">
@@ -59,13 +83,13 @@ export function CardsPage() {
       action={<div className="flex flex-wrap gap-2">
         <Button variant="soft" onClick={() => setShowBatchEdit(true)}><SlidersHorizontal size={15} />批量编辑</Button>
         <Button variant="soft" onClick={() => setShowArchived((value) => !value)}>{showArchived ? '隐藏已归档' : '显示已归档'}</Button>
-        <Button onClick={() => { setEditing(undefined); setShowForm(true); }}><Plus size={17} />新增卡片</Button>
+        <Button onClick={() => setEditor({ baseRevision: dataRevision })}><Plus size={17} />新增卡片</Button>
       </div>}
     />
     {paidStatementId && <Link className="text-sm font-bold text-brand" to={`/cards?tab=statements&statement=${encodeURIComponent(paidStatementId)}`}>核对刚登记的还款 →</Link>}
     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-      {visible.map(row => <CardSnapshot key={row.card.id} card={row.card} row={row} onInspect={() => setInspecting(row.card)} onPaid={setPaidStatementId} />)}
-      {archived.map(card => <CardSnapshot key={card.id} card={card} onInspect={() => setInspecting(card)} />)}
+      {visible.map(row => <CardSnapshot key={row.card.id} card={row.card} row={row} onInspect={() => setInspectingId(row.card.id)} onPaid={setPaidStatementId} />)}
+      {archived.map(card => <CardSnapshot key={card.id} card={card} onInspect={() => setInspectingId(card.id)} />)}
     </div>
     {!visible.length && !archived.length && <EmptyState title="还没有卡片" detail="添加第一张卡片，开始建立本地账本。" />}
     <FeeFindings facts={facts} />
@@ -75,9 +99,10 @@ export function CardsPage() {
         <Archive size={14} />{card.status === 'archived' ? '恢复' : '归档'} · {card.cardName} · {card.last4}
       </Button>)}</div>
     </details>}
-    {showForm && <CardForm initial={editing} onSave={saveCard} onClose={() => { setShowForm(false); setEditing(undefined); }} />}
+    {editor && <CardForm initial={editor.card} onSave={saveCard} onClose={() => { if (!saving) setEditor(undefined); }} />}
     {showBatchEdit && <BatchCardEditorModal onClose={() => setShowBatchEdit(false)} />}
-    {inspecting && <CardTransactionsModal card={inspecting} transactions={data.transactions} onEditCard={() => { setEditing(inspecting); setShowForm(true); }} onClose={() => setInspecting(undefined)} />}
+    {inspecting && <CardTransactionsModal card={inspecting} transactions={data.transactions}
+      onEditCard={() => setEditor({ card: inspecting, baseRevision: dataRevision })} onClose={() => setInspectingId(undefined)} />}
   </div>;
 }
 
@@ -374,7 +399,7 @@ export function LedgerPage() {
 
 function LedgerResults({ params }: { params: URLSearchParams }) {
   const { formatCents } = usePrivacy();
-  const { data, updateData, notify } = useLedger();
+  const { data, dataRevision, updateData, notify } = useLedger();
   const transactionId = params.get('transaction');
   const [month, setMonth] = useState(params.get('month') || 'all');
   const [review, setReview] = useState(params.get('review') || 'all');
@@ -383,7 +408,8 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
   const [type, setType] = useState('all');
   const [source, setSource] = useState('all');
   const [search, setSearch] = useState('');
-  const [refund, setRefund] = useState<Transaction>();
+  const [refundEditor, setRefundEditor] = useState<{ refund: Transaction; baseRevision?: number }>();
+  const [allocating, setAllocating] = useState(false);
   const [identifying, setIdentifying] = useState<Transaction>();
   const [uncertain, setUncertain] = useState(false);
   const [nature, setNature] = useState('');
@@ -405,9 +431,32 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
     && (review === 'all' || item.reviewStatus === review) && (source === 'all' || item.sourceStatus === source)
     && (!search || `${item.merchant} ${item.note ?? ''}`.toLowerCase().includes(search.toLowerCase()))
   ).sort((a, b) => b.transactionDate.localeCompare(a.transactionDate));
-  const updateTransaction = (id: string, patch: Partial<Transaction>) => void updateData({ ...data, transactions: data.transactions.map((item) => item.id === id ? { ...item, ...patch } : item) });
+  const updateTransaction = async (id: string, patch: Partial<Transaction>) => {
+    try {
+      await updateData({ ...data, transactions: data.transactions.map(item => item.id === id ? { ...item, ...patch } : item) }, dataRevision);
+    } catch (error) { notify(saveError(error), 'error'); }
+  };
   const confirm = (item: Transaction) => updateTransaction(item.id, { reviewStatus: 'confirmed' });
-  const addRefundAllocation = (expenseId: string, amount: string) => { if (!refund) return; const amountCents = parseMoneyToCents(amount); const expense = data.transactions.find((item) => item.id === expenseId); if (!expense) return; const check = validateRefundAllocation(refund, expense, amountCents, data.refundAllocations.filter((item) => item.refundTransactionId === refund.id).reduce((sum, item) => sum + item.amountCents, 0), data.refundAllocations.filter((item) => item.expenseTransactionId === expenseId).reduce((sum, item) => sum + item.amountCents, 0)); if (!check.valid) { notify(check.reason ?? '关联失败', 'error'); return; } void updateData({ ...data, refundAllocations: [...data.refundAllocations, { id: uid('allocation'), refundTransactionId: refund.id, expenseTransactionId: expenseId, amountCents, createdAt: new Date().toISOString(), note: check.crossMonth ? '跨月回溯' : undefined }] }); setRefund(undefined); notify('退款关联已保存，净消费将扣减原消费月份'); };
+  const addRefundAllocation = async (expenseId: string, amount: string) => {
+    if (!refundEditor || allocating) return;
+    const { refund, baseRevision } = refundEditor;
+    setAllocating(true);
+    try {
+      const amountCents = parseMoneyToCents(amount);
+      const expense = data.transactions.find(item => item.id === expenseId);
+      if (!expense) throw new Error('原消费已不存在，请重新核对');
+      const check = validateRefundAllocation(refund, expense, amountCents,
+        data.refundAllocations.filter(item => item.refundTransactionId === refund.id).reduce((sum, item) => sum + item.amountCents, 0),
+        data.refundAllocations.filter(item => item.expenseTransactionId === expenseId).reduce((sum, item) => sum + item.amountCents, 0));
+      if (!check.valid) throw new Error(check.reason ?? '关联失败');
+      await updateData({ ...data, refundAllocations: [...data.refundAllocations, { id: uid('allocation'),
+        refundTransactionId: refund.id, expenseTransactionId: expenseId, amountCents, createdAt: new Date().toISOString(),
+        note: check.crossMonth ? '跨月回溯' : undefined }] }, baseRevision);
+      setRefundEditor(undefined);
+      notify('退款关联已保存，净消费将扣减原消费月份');
+    } catch (error) { notify(saveError(error), 'error'); }
+    finally { setAllocating(false); }
+  };
   const rule = `${data.settings.thresholdComparison} ${formatCents(data.settings.reviewThresholdCents)}`;
   return <div className="space-y-5">
     <SectionHeading eyebrow="ledger & verification" title="消费流水"
@@ -466,13 +515,14 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
             {duplicateIds.has(item.id) && !item.duplicateReviewed && !item.isWorkAdvance && !data.refundAllocations.some(row => row.expenseTransactionId === item.id || row.refundTransactionId === item.id) &&
               <Button variant="danger" onClick={() => { if (window.confirm('确认排除这笔重复流水？将同步更新余额和统计。')) updateTransaction(item.id, { type: 'excluded' }); }}>排除重复</Button>}
             {item.reviewStatus !== 'flagged' && item.reviewStatus !== 'confirmed' && <Button variant="danger" onClick={() => updateTransaction(item.id, { reviewStatus: 'flagged' })}>标异常</Button>}
-            {item.type === 'refund' && <Button variant="ghost" onClick={() => setRefund(item)}><Link2 size={14} />关联</Button>}
+            {item.type === 'refund' && <Button variant="ghost" onClick={() => setRefundEditor({ refund: item, baseRevision: dataRevision })}><Link2 size={14} />关联</Button>}
           </div></td>
         </tr>)}</tbody>
       </table> : <EmptyState icon={Search} title="没有匹配流水" detail="调整筛选条件，或从导入与备份页添加数据。" />}
     </CardSurface>
     {identifying && <CategoryDialog target={identifying} onClose={() => setIdentifying(undefined)} />}
-    {refund && <RefundModal refund={refund} data={data} onSave={addRefundAllocation} onClose={() => setRefund(undefined)} />}
+    {refundEditor && <RefundModal refund={refundEditor.refund} data={data} onSave={addRefundAllocation}
+      onClose={() => { if (!allocating) setRefundEditor(undefined); }} />}
   </div>;
 }
 
@@ -481,9 +531,9 @@ type PreviewRow = { raw: RawImportedRow; parsed: ParsedImportRow; batchId: strin
 export function ImportPage() {
   const [params] = useSearchParams();
   const backup = params.get('tab') === 'backup';
-  const { data, mode, updateData, repository, notify, onRestored } = useLedger();
+  const { data, dataRevision, mode, updateData, repository, notify, onRestored } = useLedger();
   const { formatCents } = usePrivacy();
-  type BackupPreview = BackupDiff & { raw: string };
+  type BackupPreview = BackupDiff & { raw: string; baseRevision?: number };
   const [paste, setPaste] = useState('');
   const [preview, setPreview] = useState<PreviewRow[]>([]);
   const [merchantColumn, setMerchantColumn] = useState('');
@@ -495,14 +545,19 @@ export function ImportPage() {
   const [cardId, setCardId] = useState(spendingAccounts(data).find(card => card.status === 'active')?.id ?? '');
   const [duplicatePolicy, setDuplicatePolicy] = useState<Record<number, boolean>>({});
   const [backupDiff, setBackupDiff] = useState<BackupPreview>();
-  const [showSettings, setShowSettings] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [lastBackup, setLastBackup] = useState<Awaited<ReturnType<typeof createServerBackup>>>();
+  const [settingsEditor, setSettingsEditor] = useState<{ baseRevision?: number }>();
   const [fileInputKey, setFileInputKey] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [batchParsing, setBatchParsing] = useState(false);
   const [pdfPassword, setPdfPassword] = useState('');
   const [fileReports, setFileReports] = useState<Array<{ name: string; count: number; error?: string }>>([]);
-  const [diskHealth, setDiskHealth] = useState<LocalDiskHealth | null>(null);
+  const [diskHealth, setDiskHealth] = useState<LocalDiskHealth | null>();
   useEffect(() => { void probeLocalDisk().then(setDiskHealth); }, []);
+  const sqlite = diskHealth?.storage === 'sqlite';
+  const serverBackup = sqlite && diskHealth.ok && diskHealth.ledgerOk !== false && diskHealth.capabilities?.serverBackup;
+  const stalePreview = backupDiff && backupDiff.baseRevision !== dataRevision;
   const repairRows = useMemo(() => preview.filter(row => isUnnamedExpense(row.parsed)).map(row => row.raw), [preview]);
   const sourceRows = useMemo(() => {
     const rules = categoryRules(data);
@@ -735,37 +790,84 @@ export function ImportPage() {
     try {
       let next = transactions.length ? { ...appendTransactions(data, transactions), importBatches: [...data.importBatches, batch] } : data;
       for (const summary of summaries) next = confirmProjectedStatement(next, { ...summary, cardId });
-      await updateData(next);
+      await updateData(next, dataRevision);
       resetPreview(); setSummaries([]); setPaste(''); setFileInputKey(value => value + 1);
       notify(`已导入 ${transactions.length} 笔${summaries.length ? `，同步 ${summaries.length} 份正式账单` : `，批次 ${batchId.slice(-8)}`}`);
     } catch (reason) { notify(reason instanceof Error ? reason.message : '导入保存失败，请重试', 'error'); }
     finally { setImporting(false); }
   };
-  const exportBackup = async () => { const json = await repository.exportJson(data); const url = URL.createObjectURL(new Blob([json], { type: 'application/json' })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `credit-card-workbench-${new Date().toISOString().slice(0, 10)}.json`; anchor.click(); URL.revokeObjectURL(url); notify('JSON 备份已生成'); };
-  const loadBackup = async (file: File) => {
+  const exportBackup = async () => {
     try {
-      const raw = await file.text();
+      const json = await repository.exportJson(data);
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `credit-card-workbench-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      notify('JSON 备份已生成');
+    } catch (error) { notify(error instanceof Error ? error.message : '导出备份失败', 'error'); }
+  };
+  const backupOnServer = async () => {
+    if (backupBusy || !serverBackup) return;
+    setBackupBusy(true);
+    try {
+      const receipt = await createServerBackup(mode);
+      setLastBackup(receipt);
+      notify(`SQLite 版本 ${receipt.revision} 已备份并通过完整性校验`);
+    } catch (error) { notify(error instanceof Error && !(error instanceof TypeError) ? error.message : '服务端备份失败，请检查连接', 'error'); }
+    finally { setBackupBusy(false); }
+  };
+  const loadBackup = async (source?: File | string) => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    setBackupDiff(undefined);
+    try {
+      const raw = typeof source === 'string' ? source : source ? await source.text() : await repository.getRecoverySnapshot();
+      if (!raw) throw new Error('尚无恢复前快照');
       const diff = await repository.diffBackup(raw, data);
-      setBackupDiff({ ...diff, raw });
+      setBackupDiff({ ...diff, raw, baseRevision: dataRevision });
       notify(`持仓 +${diff.assetsAdded} / −${diff.assetsRemoved}，备份含 ${diff.snapshotCount} 个月净资产快照`);
     } catch (error) { notify(error instanceof Error ? error.message : '备份文件不可用', 'error'); }
+    finally { setBackupBusy(false); }
   };
   const restore = async () => {
-    if (!backupDiff) return;
+    if (!backupDiff || stalePreview || backupBusy) return;
+    setBackupBusy(true);
     try {
-      const result = await repository.importJson(backupDiff.raw, data);
-      if (onRestored) onRestored(result.data);
-      else await updateData(result.data);
+      const result = await repository.importJson(backupDiff.raw, data, backupDiff.baseRevision);
+      onRestored?.(result.data);
       setBackupDiff(undefined); resetPreview(); setSummaries([]);
       setCardId(spendingAccounts(result.data).find(card => card.status === 'active')?.id ?? '');
-      notify('备份已恢复，恢复前快照已在内存中保留至本次页面会话');
+      notify(diskHealth ? '备份已恢复，恢复前快照已保存到服务端' : '备份已恢复，已保留恢复前快照');
     } catch (error) { notify(error instanceof Error ? error.message : '恢复失败', 'error'); }
+    finally { setBackupBusy(false); }
   };
-  const revoke = async (batchId: string) => { const deps = getBatchRevocationDependencies(data, batchId); if (!deps.canRevoke) { notify(`无法整批撤销：${deps.confirmedCount} 笔已确认、${deps.refundAllocationCount} 个退款关联或 ${deps.repaymentCount} 个还款挂载需要先处理`, 'error'); return; } const batch = data.importBatches.find((item) => item.id === batchId); if (!batch || !window.confirm(`确认撤销批次“${batch.sourceName}”吗？`)) return; await updateData({ ...data, transactions: data.transactions.filter((item) => item.importBatchId !== batchId), importBatches: data.importBatches.map((item) => item.id === batchId ? { ...item, status: 'revoked' as const } : item) }); notify('批次已撤销'); };
-  const saveSettings = async (threshold: string, comparison: '>' | '>=') => { await updateData({ ...data, settings: { reviewThresholdCents: Math.round(Number(threshold) * 100), thresholdComparison: comparison } }); setShowSettings(false); notify('阈值设置已保存，仅影响后续新导入流水'); };
+  const revoke = async (batchId: string) => {
+    const deps = getBatchRevocationDependencies(data, batchId);
+    if (!deps.canRevoke) {
+      notify(`无法整批撤销：${deps.confirmedCount} 笔已确认、${deps.refundAllocationCount} 个退款关联或 ${deps.repaymentCount} 个还款挂载需要先处理`, 'error');
+      return;
+    }
+    const batch = data.importBatches.find(item => item.id === batchId);
+    if (!batch || !window.confirm(`确认撤销批次“${batch.sourceName}”吗？`)) return;
+    try {
+      await updateData({ ...data, transactions: data.transactions.filter(item => item.importBatchId !== batchId),
+        importBatches: data.importBatches.map(item => item.id === batchId ? { ...item, status: 'revoked' as const } : item) }, dataRevision);
+      notify('批次已撤销');
+    } catch (error) { notify(saveError(error), 'error'); }
+  };
+  const saveSettings = async (threshold: string, comparison: '>' | '>=') => {
+    try {
+      await updateData({ ...data, settings: { reviewThresholdCents: Math.round(Number(threshold) * 100),
+        thresholdComparison: comparison } }, settingsEditor?.baseRevision);
+      setSettingsEditor(undefined);
+      notify('阈值设置已保存，仅影响后续新导入流水');
+    } catch (error) { notify(saveError(error), 'error'); }
+  };
   return <div className="space-y-6">
     <SectionHeading title={backup ? '备份与学习规则' : '多平台采集与导入'} description={backup ? '管理本机备份、消费归类和核实规则。' : '支持表格文件、粘贴和 Markdown；每次导入都可追溯到批次。'}
-      action={<Button variant="soft" onClick={() => setShowSettings(true)}><SlidersHorizontal size={16} />导入规则设置</Button>} />
+      action={<Button variant="soft" onClick={() => setSettingsEditor({ baseRevision: dataRevision })}><SlidersHorizontal size={16} />导入规则设置</Button>} />
     {!backup && <CollectionGuide />}
     {!backup && <MailBillImporter onLoadRows={readRows} />}
     {!backup ?
@@ -839,15 +941,22 @@ export function ImportPage() {
         <div className="mt-4"><textarea className={cn(inputClass, 'min-h-36 font-mono text-xs')} value={paste} onChange={e => setPaste(e.target.value)} placeholder={'表格或 Markdown：\n| 日期 | 账期 | 商户 | 金额 | 类型 |\n| --- | --- | --- | --- | --- |\n| 2026-12-01 | 2026-12 | 示例商户 | 88.00 | 消费 |'} />
           <div className="mt-2 flex justify-end"><Button onClick={parsePaste} disabled={!paste.trim()}><WandSparkles size={16} />解析粘贴内容</Button></div></div>
       </CardSurface> : <div className="grid items-start gap-5 lg:grid-cols-2">
-      <CardSurface><SectionHeading title="本地数据保护" description={diskHealth ? '当前已启用本地硬盘直存模式，数据直接落盘为标准 JSON 文件，不存入浏览器缓存。' : '演示库与个人库使用不同 IndexedDB 数据库。'} />
+      <CardSurface><SectionHeading title="本地数据保护" description={diskHealth === undefined ? '正在检查账本存储…'
+        : sqlite ? '账本由本地 SQLite 服务管理，恢复前会在服务端保留快照。'
+          : diskHealth ? '当前已启用本地硬盘直存模式，数据直接落盘为标准 JSON 文件。' : '演示库与个人库使用不同 IndexedDB 数据库。'} />
         <div className="space-y-3">
-          <div className="rounded-xl bg-emerald-50 p-4">
+          {diskHealth !== undefined && <div className="rounded-xl bg-emerald-50 p-4">
             <p className="text-sm font-extrabold text-emerald-800">
-              {diskHealth
+              {sqlite ? `SQLite · ${mode === 'demo' ? '虚构演示' : '个人账本'} · ${diskHealth.ledgerOk === false ? '服务不可用' : `版本 ${dataRevision ?? diskHealth.revisions?.[mode] ?? '未知'}`}`
+                : diskHealth
                 ? `硬盘直存：${mode === 'demo' ? 'demo-ledger.json · 虚构演示' : 'personal-ledger.json · 个人真实账本'}`
                 : `当前库：${mode === 'demo' ? 'cc_demo_db · 虚构演示' : 'cc_personal_db · 个人账本'}`}
             </p>
-            {diskHealth ? (
+            {sqlite ? (
+              <p className="mt-1 text-xs leading-5 text-emerald-700">{serverBackup
+                ? '服务端备份保存在 backups/ 目录，包含完整账本和操作回执，创建后自动校验完整性。'
+                : '当前服务未提供 SQLite 文件备份，可导出 JSON 全量备份。'}</p>
+            ) : diskHealth ? (
               <p className="mt-1 break-all text-xs leading-5 text-emerald-700/90">
                 数据目录：<code>{diskHealth.dataDir}</code><br />
                 每日自动备份：<code>{diskHealth.backupDir}</code>（跨 Windows / Mac 拷贝整个目录即可完整迁移）
@@ -855,17 +964,32 @@ export function ImportPage() {
             ) : (
               <p className="mt-1 text-xs leading-5 text-emerald-700/80">切换模式不会覆盖另一套数据。JSON 全量备份使用 schemaVersion 3，支持恢复 v1、v2 备份。</p>
             )}
-          </div>
+          </div>}
+          {serverBackup && <Button className="w-full" disabled={backupBusy} onClick={backupOnServer}>
+            <Save size={16} />创建服务端 SQLite 备份</Button>}
+          {lastBackup && <p role="status" className="break-all text-xs leading-5 text-emerald-700">
+            校验通过 · 版本 {lastBackup.revision} · {lastBackup.sizeBytes.toLocaleString()} 字节<br />{lastBackup.fileName}
+          </p>}
           <Button className="w-full" variant="soft" onClick={() => void exportBackup()}><Download size={16} />导出 JSON 全量备份</Button>
+          <Button className="w-full" variant="secondary" disabled={backupBusy} onClick={() => loadBackup()}>
+            <RefreshCw size={16} />预览上次恢复前快照</Button>
           <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"><FileSpreadsheet size={16} />选择 JSON 并预览 diff
-            <input type="file" accept=".json,application/json" className="hidden" onChange={e => e.target.files?.[0] && void loadBackup(e.target.files[0])} /></label>
+            <input type="file" accept=".json,application/json" className="hidden" disabled={backupBusy} onChange={e => {
+              const file = e.target.files?.[0];
+              if (file) void loadBackup(file);
+              e.target.value = '';
+            }} /></label>
           {backupDiff && <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm"><p className="font-extrabold text-amber-900">恢复前 diff 预览</p>
             <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-amber-800"><span>新增卡片 {backupDiff.cardsAdded}</span><span>移除卡片 {backupDiff.cardsRemoved}</span>
               <span>新增流水 {backupDiff.transactionsAdded}</span><span>移除流水 {backupDiff.transactionsRemoved}</span><span>账单变化 {backupDiff.statementsChanged}</span>
               <span>银行账户 {backupDiff.bankCount}</span><span>收入 {backupDiff.incomeCount}</span><span>划转 {backupDiff.transferCount}</span>
               <span>积分池 {backupDiff.pointProgramCount}</span><span>权益 {backupDiff.benefitCount}</span>
               <span>实际收益 {backupDiff.rewardCount}</span><span>投资目标 {backupDiff.investmentPolicyCount} 套</span></div>
-            <div className="mt-3 flex gap-2"><Button onClick={() => void restore()}>确认恢复</Button><Button variant="ghost" onClick={() => setBackupDiff(undefined)}>取消</Button></div></div>}
+            {stalePreview && <p role="alert" className="mt-2 font-bold text-red-700">预览后账本已变化，请重新核对差异。</p>}
+            <div className="mt-3 flex gap-2">{stalePreview
+              ? <Button disabled={backupBusy} onClick={() => loadBackup(backupDiff.raw)}>重新预览</Button>
+              : <Button disabled={backupBusy} onClick={restore}>确认恢复</Button>}
+              <Button variant="ghost" disabled={backupBusy} onClick={() => setBackupDiff(undefined)}>取消</Button></div></div>}
         </div>
       </CardSurface>
       <CardSurface><SectionHeading title="分类学习" description={`已有 ${categoryRules(data).length} 条规则，可指认消费并回溯匹配历史流水。`} /><LedgerTools rulesOnly /></CardSurface>
@@ -914,7 +1038,7 @@ export function ImportPage() {
           {batch.status === 'active' && <Button variant="danger" className="text-xs" onClick={() => void revoke(batch.id)} disabled={!deps.canRevoke}><Trash2 size={14} />整批撤销</Button>}
         </div>;
       })}</div></CardSurface>}
-    {showSettings && <SettingsModal settings={data.settings} onSave={saveSettings} onClose={() => setShowSettings(false)} />}
+    {settingsEditor && <SettingsModal settings={data.settings} onSave={saveSettings} onClose={() => setSettingsEditor(undefined)} />}
   </div>;
 }
 

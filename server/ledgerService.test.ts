@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -153,18 +153,23 @@ describe('ledger commands', { timeout: 15000 }, () => {
 describe('loopback HTTP API', { timeout: 15000 }, () => {
   let server: Awaited<ReturnType<typeof startHttpServer>>;
   let base: string;
-  beforeEach(async () => {
+  async function start() {
     server = await startHttpServer(service, { port: 0, distDir: join(dir, 'dist') });
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing HTTP listener');
     expect(address.address).toBe('127.0.0.1');
     base = `http://${address.address}:${address.port}`;
-  });
-  afterEach(async () => {
+  }
+  async function stop() {
     await new Promise<void>(resolve => {
       server.close(() => resolve());
       server.closeAllConnections();
     });
+  }
+  beforeEach(start);
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await stop();
   });
 
   function send(path: string, value: unknown, headers: Record<string, string> = {}) {
@@ -182,17 +187,29 @@ describe('loopback HTTP API', { timeout: 15000 }, () => {
   });
 
   it('serves scoped projections and protects legacy PUT with strict revision parsing and conflict replies', async () => {
-    expect(await (await fetch(`${base}/api/health`)).json()).toEqual({ ok: true, storage: 'sqlite', revisions: { personal: 1, demo: 0 } });
+    expect(await (await fetch(`${base}/api/health`)).json()).toEqual({ ok: true, ledgerOk: true, storage: 'sqlite',
+      revisions: { personal: 1, demo: 0 }, capabilities: {
+        revisionEvents: true, serverBackup: true, mailSync: false, pdfImport: false, emlImport: false,
+      } });
     const path = '/api/ledger/personal';
     const read = await fetch(base + path);
     expect(read.headers.get('X-Ledger-Revision')).toBe('1');
     expect(await read.json()).toEqual(ledger);
-    expect((await send(path, ledger, { 'X-Expected-Revision': '1x' })).status).toBe(400);
+    for (const value of [undefined, '', '1x', '01', '-1', '1.5', '9007199254740992']) {
+      const invalid = await send(path, ledger, value === undefined ? {} : { 'X-Expected-Revision': value });
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toEqual({ code: 'INVALID_REVISION' });
+    }
+    for (const value of [undefined, '  ']) {
+      const invalid = await send(path, ledger, { 'X-Expected-Revision': '1', ...(value === undefined ? {} : { 'X-Request-Id': value }) });
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toEqual({ code: 'INVALID_COMMAND' });
+    }
     const headers = { 'X-Expected-Revision': '1', 'X-Request-Id': 'put-1' };
     const saved = await send(path, ledger, headers);
     expect(saved.headers.get('X-Ledger-Revision')).toBe('2');
     expect(await (await send(path, ledger, headers)).json()).toEqual(await saved.json());
-    const conflict = await send(path, emptyLedger(), { 'X-Expected-Revision': '1' });
+    const conflict = await send(path, emptyLedger(), { 'X-Expected-Revision': '1', 'X-Request-Id': 'stale' });
     expect(conflict.status).toBe(409);
     expect(conflict.headers.get('X-Ledger-Revision')).toBe('2');
     expect(await conflict.json()).toEqual({ code: 'REVISION_CONFLICT', currentRevision: 2 });
@@ -200,11 +217,103 @@ describe('loopback HTTP API', { timeout: 15000 }, () => {
       const response = await fetch(`${base}/api/v2/personal/${resource}?today=${today}`);
       expect(await response.json()).toMatchObject({ mode, revision: 2, asOf: today });
     }
-    expect((await send(path, ledger)).headers.get('X-Ledger-Revision')).toBe('3');
+    expect(service.revision(mode)).toBe(2);
+  });
+
+  it('isolates read/write tokens, keeps health public and can disable the static entry point', async () => {
+    await stop();
+    vi.stubEnv('SPENDLENS_DISABLE_SPA', '1');
+    vi.stubEnv('SPENDLENS_READ_TOKEN', '  test-reader\t');
+    vi.stubEnv('SPENDLENS_WRITE_TOKEN', '\ttest-writer  ');
+    await start();
+    mkdirSync(join(dir, 'dist'));
+    writeFileSync(join(dir, 'dist', 'index.html'), 'app');
+    expect((await fetch(`${base}/cards`)).status).toBe(404);
+    expect((await fetch(`${base}/api/health`)).status).toBe(200);
+    const read = { Authorization: 'Bearer test-reader' };
+    const write = { Authorization: 'Bearer test-writer' };
+    const path = '/api/ledger/personal';
+    for (const resource of [path, '/api/v2/personal/today']) {
+      const denied = await fetch(base + resource);
+      expect(denied.status).toBe(401);
+      expect(await denied.json()).toEqual({ code: 'UNAUTHORIZED' });
+      for (const headers of [read, write]) expect((await fetch(base + resource, { headers })).status).toBe(200);
+    }
+    expect((await send(path, ledger, read)).status).toBe(401);
+    expect((await send(`${path}/recovery`, ledger)).status).toBe(401);
+    expect((await send('/api/v2/personal/backup', {}, read)).status).toBe(401);
+    expect((await send(path, ledger, { ...write, 'X-Expected-Revision': '1', 'X-Request-Id': 'authorized' })).status).toBe(200);
+    expect((await send('/api/v2/personal/backup', {}, write)).status).toBe(200);
+  });
+
+  it('leaves reads and writes open when both configured tokens are blank', async () => {
+    await stop();
+    vi.stubEnv('SPENDLENS_READ_TOKEN', ' \t ');
+    vi.stubEnv('SPENDLENS_WRITE_TOKEN', '  \n ');
+    await start();
+    const path = '/api/ledger/personal';
+    expect((await fetch(base + path)).status).toBe(200);
+    expect((await send(path, ledger, { 'X-Expected-Revision': '1', 'X-Request-Id': 'blank-config' })).status).toBe(200);
+    expect(service.revision(mode)).toBe(2);
+  });
+
+  it('returns 401 for wrong Bearer credentials regardless of their UTF-8 byte length', async () => {
+    await stop();
+    vi.stubEnv('SPENDLENS_READ_TOKEN', 'test-reader');
+    vi.stubEnv('SPENDLENS_WRITE_TOKEN', 'test-writer');
+    await start();
+    const path = '/api/ledger/personal';
+    for (const token of ['x', 'test-writer-extra', 'test-writex', 'test-readér']) {
+      const headers = { Authorization: `Bearer ${token}` };
+      const read = await fetch(base + path, { headers });
+      const write = await send(path, ledger, { ...headers, 'X-Expected-Revision': '1', 'X-Request-Id': 'denied' });
+      for (const response of [read, write]) {
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({ code: 'UNAUTHORIZED' });
+      }
+    }
+    expect(service.revision(mode)).toBe(1);
+  });
+
+  it('publishes verified managed backups of the requested mode, including WAL receipts', async () => {
+    service.commitRepaymentCommand(mode, command, today);
+    const ignored = join(dir, 'client-selected.db');
+    const response = await send('/api/v2/personal/backup', { path: ignored });
+    expect(response.status).toBe(200);
+    const backup = await response.json();
+    expect(backup).toMatchObject({ ok: true, revision: 2, fileName: expect.stringMatching(/^personal-[\w.-]+\.db$/) });
+    expect(new Date(backup.createdAt).toISOString()).toBe(backup.createdAt);
+    expect(existsSync(ignored)).toBe(false);
+    const path = join(dir, 'backups', backup.fileName);
+    expect(backup.sizeBytes).toBe(statSync(path).size);
+    const copy = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(copy.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+      expect(copy.prepare('SELECT mode, revision FROM ledger_meta').all()).toEqual([{ mode, revision: 2 }]);
+      expect(copy.prepare('SELECT request_id FROM command_receipts').get()?.request_id).toBe(command.requestId);
+    } finally { copy.close(); }
+    expect(service.revision(mode)).toBe(2);
+  });
+
+  it('keeps recovery points across restarts, rejecting corrupt or stale replacements without editing the ledger', async () => {
+    const path = '/api/ledger/personal/recovery';
+    expect((await fetch(base + path)).status).toBe(404);
+    expect((await send(path, ledger)).status).toBe(200);
+    expect((await send(path, { schemaVersion: 3 })).status).toBe(400);
+    expect((await send(path, emptyLedger(), { 'X-Expected-Revision': '0' })).status).toBe(409);
+    expect((await fetch(`${base}/api/ledger/demo/recovery`)).status).toBe(404);
+    expect(await (await fetch(base + path)).json()).toEqual(ledger);
+    service.commitRepaymentCommand(mode, command, today);
+    expect((await send(path, ledger, { 'X-Expected-Revision': '2' })).status).toBe(200);
+    const saved = service.readState(mode);
+    expect(saved.revision).toBe(2);
+    store.close();
+    expect(await (await fetch(base + path)).json()).toEqual(saved.data);
+    expect(service.readState(mode)).toEqual(saved);
   });
 
   it('streams only the subscribed ledger revision and keeps HTTP retries idempotent', async () => {
-    expect((await send('/api/ledger/demo', ledger)).status).toBe(200);
+    expect((await send('/api/ledger/demo', ledger, { 'X-Expected-Revision': '0', 'X-Request-Id': 'seed' })).status).toBe(200);
     const api = '/api/v2/demo';
     const preview = await send(`${api}/repayments/preview`, payment);
     expect(await preview.json()).toMatchObject({ expectedRevision: 1, preview: { remainingCents: 20000 } });
@@ -259,7 +368,8 @@ describe('loopback HTTP API', { timeout: 15000 }, () => {
     expect((await fetch(`${base}/api/v2/other/profile`)).status).toBe(400);
     expect((await send('/api/ledger/personal', ledger, { Origin: 'https://example.org' })).status).toBe(403);
     expect((await send('/api/v2/personal/repayments/commit', payment)).status).toBe(400);
-    const bad = await fetch(`${base}/api/ledger/personal`, { method: 'PUT', body: '{broken' });
+    const bad = await fetch(`${base}/api/ledger/personal`, { method: 'PUT', body: '{broken',
+      headers: { 'X-Expected-Revision': '1', 'X-Request-Id': 'malformed' } });
     expect(bad.status).toBe(400);
     expect(await bad.json()).toEqual({ code: 'INVALID_JSON' });
     expect(service.revision(mode)).toBe(1);

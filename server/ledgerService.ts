@@ -73,6 +73,19 @@ export class LedgerService {
 
   readState(mode: StorageMode) { return this.store.readState(mode); }
   revision(mode: StorageMode) { return this.store.revision(mode); }
+  createBackup(mode: StorageMode) { return this.store.createBackup(mode); }
+  readRecovery(mode: StorageMode) { return this.store.readRecovery(mode); }
+
+  writeRecovery(mode: StorageMode, snapshot: LedgerData, expectedRevision?: number) {
+    const data = checked(() => normalizeSnapshot(snapshot));
+    this.store.runTransaction(() => {
+      if (expectedRevision === undefined) return this.store.writeRecovery(mode, data);
+      // Capture the exact durable snapshot, including its historical journal, under the write lock.
+      const current = this.store.readState(mode);
+      if (current.revision !== expectedRevision) throw new LedgerError(409, 'REVISION_CONFLICT', current.revision);
+      this.store.writeRecovery(mode, current.data);
+    }, mode);
+  }
 
   private query<T extends object>(mode: StorageMode, today: string | undefined, project: (data: LedgerData, date: string) => T) {
     const date = asOf(mode, today);

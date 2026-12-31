@@ -3,17 +3,25 @@ import { Link } from 'react-router-dom';
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ArrowUpRight, Car, ChevronDown, CreditCard, RefreshCw, Sparkles, Users } from 'lucide-react';
 import {
-  analyzeEntities, cardAnnualFeeHeadline, familyCashFlow, getToday, periodMonths, SPENDING_TIERS, sumCents,
-  type FinancialFacts, type TodayItem,
+  analyzeEntities, familyCashFlow, getToday, periodMonths, SPENDING_TIERS, sumCents,
+  type FinancialFacts, type LedgerData, type RepaymentCard, type TodayItem,
 } from '../domain';
 import { probeLocalDisk } from '../storage';
 import { AnimatedMoney } from './AnimatedMoney';
 import { CardSurface, cn } from './components';
 import { useLedger } from './context';
-import { FeeEvidence } from './FeeFindings';
+import { FeeEvidence, qualityChecks } from './FeeFindings';
 import { usePrivacy } from './privacy';
-import { CardSnapshot, QuickRepayment } from './QuickRepayment';
-import { TaskCenter } from './TaskCenter';
+import { CardSnapshot, Countdown, QuickRepayment, ReceiptLink, RepaymentBreakdown, type PaymentReceipt } from './QuickRepayment';
+
+/** Keep the bell and the focus panel on the same targeted repair routes. */
+export function getDashboardBrief(data: LedgerData, today: string) {
+  const brief = getToday(data, today);
+  const routes = new Map(qualityChecks(brief.facts).map(check => [check.id, check.to]));
+  const decisions = brief.decisions.map(item => item.kind === 'quality'
+    ? { ...item, targetRoute: routes.get(item.id) ?? item.targetRoute } : item);
+  return { ...brief, decisions, primary: decisions[0] ?? brief.primary, secondary: decisions.slice(1) };
+}
 
 type SyncStatus = {
   enabled: boolean;
@@ -61,7 +69,7 @@ function useMailSync() {
 }
 
 function DecisionRow({ item, facts, onPaid, primary = false }: {
-  item: TodayItem; facts: FinancialFacts; onPaid: (id: string) => void; primary?: boolean;
+  item: TodayItem; facts: FinancialFacts; onPaid: (receipt: PaymentReceipt) => void; primary?: boolean;
 }) {
   const { text } = usePrivacy();
   const [expanded, setExpanded] = useState(false);
@@ -75,11 +83,15 @@ function DecisionRow({ item, facts, onPaid, primary = false }: {
   return <div>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0 flex-1 basis-72">
-        <h2 className={cn('break-words font-extrabold leading-snug tabular-nums', primary ? 'text-xl sm:text-2xl' : 'text-base')}>{text(item.title)}</h2>
+        <h2 className={cn('break-words font-extrabold leading-snug tabular-nums', primary ? 'text-xl sm:text-2xl' : 'text-base')}>
+          {bill ? <>{text(`${item.card.bankName} ${item.card.cardName} · ${item.card.last4}`)} · {item.kind === 'formal'
+            ? <><Countdown days={item.daysLeft} />，待还 <AnimatedMoney cents={item.amountCents} /></>
+            : <>预估待核对 <AnimatedMoney cents={item.amountCents} />，<Countdown days={item.daysLeft} projected /></>}</> : text(item.title)}
+        </h2>
         <p className="mt-1.5 text-sm leading-6 text-slate-300">{text(item.reason)}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {bill && <div className="text-ink"><QuickRepayment card={item.card} bill={item.bill} onPaid={onPaid} /></div>}
+        {bill && <div className="text-ink"><QuickRepayment prominent card={item.card} bill={item.bill} onPaid={onPaid} /></div>}
         {fee ? <button type="button" className={actionClass} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? '收起证据' : '展开扣费证据'}<ChevronDown size={15} className={cn(expanded && 'rotate-180')} />
         </button> : <Link className={actionClass} to={item.targetRoute}>{label}<ArrowUpRight size={15} /></Link>}
@@ -95,18 +107,17 @@ function DecisionRow({ item, facts, onPaid, primary = false }: {
 }
 
 function TodayFocus({ brief, staleSources, onPaid }: {
-  brief: ReturnType<typeof getToday>; staleSources: number; onPaid: (id: string) => void;
+  brief: ReturnType<typeof getToday>; staleSources: number; onPaid: (receipt: PaymentReceipt) => void;
 }) {
-  const { formatCents } = usePrivacy();
   const [expanded, setExpanded] = useState(false);
   const { secondary, overdue, projectedOverdue, facts, coverage, asOf } = brief;
   const primary: TodayItem = staleSources && coverage.stable ? {
     kind: 'coverage', id: 'sync', title: `${staleSources} 张卡的账单需要更新`, reason: '后台同步提示账单缺口，请先核对最新一期。', targetRoute: '/import',
   } : brief.primary;
   const multiple = overdue.statementCount > 1;
-  return <section aria-label="今日重点决策" className="rounded-2xl bg-gradient-to-br from-[#101D2E] to-[#1b385b] px-5 py-5 text-white shadow-sm sm:px-7 sm:py-6">
+  return <section aria-label="今日重点决策" className="rounded-2xl bg-[#172b41] px-5 py-5 text-white shadow-sm sm:px-7 sm:py-6">
     <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs">
-      <h1 className="flex items-center gap-2 font-extrabold tracking-widest text-[#E8CC95]"><Sparkles size={16} />今日重点决策</h1>
+      <h1 className="flex items-center gap-2 font-extrabold tracking-widest text-slate-100"><Sparkles size={16} />今日重点决策</h1>
       {'priority' in primary && <span className="font-bold">{primary.priority}</span>}
       <div className="flex flex-wrap items-center gap-2 text-slate-300">
         <span>截至 {asOf}{coverage.latestDate && ` · 最新记录 ${coverage.latestDate}`}</span>
@@ -115,11 +126,11 @@ function TodayFocus({ brief, staleSources, onPaid }: {
       </div>
     </div>
     {multiple && <p className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-bold text-rose-100">
-      <span className="rounded-lg bg-rose-600 px-2 py-1 text-white">{overdue.cardCount} 张卡 · {overdue.statementCount} 期正式账单逾期</span>
-      <span>合计 {formatCents(overdue.totalCents)} · 最早到期 {overdue.earliestDueDate}</span>
+      <span className="flex items-center gap-2"><i aria-hidden className="h-1.5 w-1.5 rounded-full bg-rose-300" />{overdue.cardCount} 张卡 · {overdue.statementCount} 期正式账单逾期</span>
+      <span>合计 <AnimatedMoney cents={overdue.totalCents} /> · 最早到期 {overdue.earliestDueDate}</span>
     </p>}
     {!multiple && projectedOverdue.cardCount > 1 && <p className="mb-3 text-sm font-bold leading-6 text-amber-200">
-      {projectedOverdue.cardCount} 张卡预估账单预计已逾期 · 预计合计 {formatCents(projectedOverdue.totalCents)}（请先核对银行账单）
+      {projectedOverdue.cardCount} 张卡预估账单预计已逾期 · 预计合计 <AnimatedMoney cents={projectedOverdue.totalCents} />（请先核对银行账单）
     </p>}
     <DecisionRow key={primary.id} item={primary} facts={facts} onPaid={onPaid} primary />
     {!!secondary.length && <div className="mt-4 border-t border-white/15 pt-3">
@@ -140,15 +151,15 @@ function LiveNumbers({ facts }: { facts: FinancialFacts }) {
   const { repayment, assets, cashFlow } = facts;
   const numbers = [
     { label: '家庭净资产', cents: assets.netWorthCents, to: '/assets', detail: `负债 ${formatCents(assets.totalLiabilitiesCents)}` },
-    { label: '本期待还合计（含预估）', cents: repayment.totalDueCents, to: '/cards?tab=statements',
-      detail: `正式 ${formatCents(repayment.knownRemainingCents)} · 预估待核对 ${formatCents(repayment.projectedRemainingCents)}` },
+    { label: '正式待还', cents: repayment.knownRemainingCents, to: '/cards?tab=statements',
+      detail: <RepaymentBreakdown overview={repayment} primary="formal" /> },
     { label: '本月净消费', cents: cashFlow.expenseCents, to: `/analytics?month=${facts.asOf.slice(0, 7)}&view=month&basis=net`, detail: '已扣关联退款，剔除单位垫付' },
     { label: '本月净结余', cents: cashFlow.surplusCents, to: '/accounts', detail: `真实收入 ${formatCents(cashFlow.incomeCents)}` },
   ];
-  return <section aria-label="实时财务全景" className="surface grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-slate-100 lg:grid-cols-[1fr_1.35fr_1fr_1fr]">
+  return <section aria-label="实时财务全景" className="surface overview-numbers grid grid-cols-2 gap-px overflow-hidden rounded-2xl lg:grid-cols-[1fr_1.35fr_1fr_1fr]">
     {numbers.map(({ label, cents, to, detail }) => <Link key={label} to={to} className="min-w-0 bg-white p-4 hover:bg-slate-50 sm:p-5">
       <h2 className="flex items-center justify-between gap-1 text-xs font-bold text-slate-600">{label}<ArrowUpRight size={14} /></h2>
-      <p className={cn('mt-2 break-all text-xl font-extrabold tracking-tight tabular-nums sm:text-2xl', cents < 0 && 'text-rose-700')}>
+      <p className={cn('overview-amount mt-2 break-all font-extrabold tracking-tight tabular-nums', cents < 0 && 'text-rose-700')}>
         <AnimatedMoney cents={cents} />
       </p>
       <p className="mt-1.5 text-xs leading-5 text-slate-500">{detail}</p>
@@ -156,25 +167,50 @@ function LiveNumbers({ facts }: { facts: FinancialFacts }) {
   </section>;
 }
 
-function CardGrid({ facts, onPaid }: { facts: FinancialFacts; onPaid: (id: string) => void }) {
+function CardGrid({ facts, staleCards, onPaid }: {
+  facts: FinancialFacts; staleCards?: SyncStatus['staleCards']; onPaid: (receipt: PaymentReceipt) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const { cards } = facts.repayment;
-  const active = cards.filter(row => row.totalDueCents > 0 || row.settledStatements[0]?.statement.coverageStatus === 'missing'
-    || cardAnnualFeeHeadline(row.card, facts.asOf).status === 'action_needed');
-  const quiet = cards.length - active.length;
+  const alerts = new Map<string, { label: string; to: string }>();
+  for (const check of qualityChecks(facts)) {
+    if (check.cardId && !alerts.has(check.cardId)) alerts.set(check.cardId, check);
+  }
+  for (const fee of facts.feeGroups.pending) {
+    if (!alerts.has(fee.cardId)) alerts.set(fee.cardId, { label: '核对费用', to: `/ledger?transaction=${encodeURIComponent(fee.id)}` });
+  }
+  const stale = new Set(facts.coverage.staleCardIds);
+  const gaps = new Set(facts.annualFees.rows.filter(({ card, headline }) => card.status === 'active' && headline.status === 'action_needed').map(row => row.card.id));
+  const active: RepaymentCard[] = [];
+  const quiet: RepaymentCard[] = [];
+  for (const row of cards) {
+    const id = row.card.id;
+    const missing = row.settledStatements.find(bill => bill.statement.coverageStatus === 'missing');
+    if (missing && !alerts.has(id)) alerts.set(id, { label: '补录账单', to: `/cards?tab=statements&statement=${encodeURIComponent(missing.statement.id)}` });
+    if (!alerts.has(id) && (stale.has(id) || staleCards?.some(card => card.bankName === row.card.bankName && card.last4 === row.card.last4))) {
+      alerts.set(id, { label: '更新账单', to: '/import' });
+    }
+    if (row.totalDueCents > 0 || gaps.has(id) || alerts.has(id)) active.push(row);
+    else quiet.push(row);
+  }
+  const renderCards = (rows: RepaymentCard[]) => <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+    {rows.map(row => <CardSnapshot key={row.card.id} card={row.card} row={row} onPaid={onPaid} attention={alerts.get(row.card.id)} />)}
+  </div>;
   return <section aria-label="信用卡全景" className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="flex items-center gap-2 font-extrabold text-ink"><CreditCard size={18} className="text-brand" />信用卡全景</h2>
-      <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-brand">
-        {quiet > 0 && <button className="hover:underline" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? '收起' : '展开'}已还清 / 无欠款（{quiet} 张）</button>}
-        <Link to="/cards" className="hover:underline">卡片与费用诊断 →</Link>
-      </div>
+      <Link to="/cards" className="text-xs font-semibold text-brand hover:underline">卡片与费用诊断 →</Link>
     </div>
-    {(active.length > 0 || expanded) && <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-      {(expanded ? [...active, ...cards.filter(row => !active.includes(row))] : active).map(row =>
-        <CardSnapshot key={row.card.id} card={row.card} row={row} onPaid={onPaid} />)}
-    </div>}
+    {!!active.length && renderCards(active)}
+    {!!quiet.length && <>
+      {active.length === 0 && <p className="flex items-center gap-2 text-sm text-slate-600">
+        <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-teal-600" />全部 {quiet.length} 张卡状态正常，暂无待还或异常
+      </p>}
+      <button className="quiet-cards" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? '收起' : '展开'}其余 {quiet.length} 张无事卡<ChevronDown size={16} aria-hidden className={cn(expanded && 'rotate-180')} />
+      </button>
+      {expanded && renderCards(quiet)}
+    </>}
     {!cards.length && <Link className="block rounded-2xl border border-dashed border-slate-300 p-4 text-center text-sm text-brand" to="/cards">添加信用卡 →</Link>}
   </section>;
 }
@@ -247,18 +283,16 @@ function Trends({ facts }: { facts: FinancialFacts }) {
 export function DashboardPage() {
   const { data, repository, todayBrief } = useLedger();
   const { status, syncing, syncNow } = useMailSync();
-  const [paidStatementId, setPaidStatementId] = useState<string>();
+  const [receipt, setReceipt] = useState<PaymentReceipt>();
   const today = repository.today;
-  const brief = useMemo(() => todayBrief ?? getToday(data, today), [todayBrief, data, today]);
-  return <div className="space-y-5">
-    <TodayFocus brief={brief} staleSources={status?.staleCards.length ?? 0} onPaid={setPaidStatementId} />
-    {paidStatementId && <Link className="block text-sm font-bold text-brand" to={`/cards?tab=statements&statement=${encodeURIComponent(paidStatementId)}`}>
-      已登记，待银行确认 · 核对刚登记的还款 →</Link>}
+  const brief = useMemo(() => todayBrief ?? getDashboardBrief(data, today), [todayBrief, data, today]);
+  return <div className="dashboard space-y-6">
+    <TodayFocus brief={brief} staleSources={status?.staleCards.length ?? 0} onPaid={setReceipt} />
+    {receipt && <ReceiptLink receipt={receipt} />}
     <LiveNumbers facts={brief.facts} />
-    <CardGrid facts={brief.facts} onPaid={setPaidStatementId} />
+    <CardGrid facts={brief.facts} staleCards={status?.staleCards} onPaid={setReceipt} />
     <Trends facts={brief.facts} />
     <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-slate-600">
-      <TaskCenter decisions={brief.decisions} />
       <Link to="/audit" className="hover:text-brand">账目稽核 →</Link>
       <Link to="/cards?tab=rewards" className="hover:text-brand">积分与权益 →</Link>
       <Link to="/ledger" className="hover:text-brand">全部流水 →</Link>

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
-import { feeLabel, feeState, sumCents, type FeeStatus, type FinancialFacts, type Transaction } from '../domain';
+import { feeLabel, feeState, sumCents, type DataQualityIssue, type FeeStatus, type FinancialFacts, type Transaction } from '../domain';
 import { CardSurface, cn } from './components';
 import { useLedger } from './context';
 import { usePrivacy } from './privacy';
@@ -50,9 +50,31 @@ export function FeeEvidence({ rows }: { rows: Transaction[] }) {
   </ul>;
 }
 
+type QualityCheck = Omit<DataQualityIssue, 'code' | 'count'> & { to: string; label: string };
+
+export function qualityChecks({ dataQuality, annualFees }: FinancialFacts) {
+  const checks: QualityCheck[] = dataQuality.map(issue => {
+    const id = encodeURIComponent(issue.cardId ?? '');
+    switch (issue.code) {
+      case 'MISSING_BILLING_SCHEDULE': return { ...issue, to: `/cards?edit=${id}`, label: '补全账期设置' };
+      case 'UNNAMED_MERCHANT_SPIKE': return { ...issue, to: `/import?unnamed=${id}`, label: '核对导入列' };
+      case 'HIGH_UNCERTAIN_RATIO': return { ...issue, to: '/ledger?uncertain=1', label: '核对流水归类' };
+      case 'DUPLICATE_AUTO_CARD': return { ...issue, to: `/cards?compare=${id}`, label: '对比同银行卡片' };
+    }
+  });
+  for (const { card, headline } of annualFees.rows) {
+    if (card.status !== 'active' || headline.status === 'lifetime_free' || headline.status === 'rigid' || card.waiverRuleText?.trim()) continue;
+    checks.push({ id: `annual-rule:${card.id}`, cardId: card.id, severity: 'info', title: `${card.cardName} · 缺少年费规则`,
+      diagnosis: '当前缺少银行年费条款。', suggestion: '请核对年费政策，在刷免规则中填写免年费条件。',
+      to: `/cards?edit=${encodeURIComponent(card.id)}`, label: '补全年费规则' });
+  }
+  return checks;
+}
+
 export function FeeFindings({ facts }: { facts: FinancialFacts }) {
   const { text, formatCents } = usePrivacy();
-  const { dataQuality, fees, feeRows, feeGroups, annualFees } = facts;
+  const { fees, feeRows, feeGroups, annualFees } = facts;
+  const dataQuality = qualityChecks(facts);
   const { recoverableAnnualFees: annual, recurringInterestRisks: risks, suspectedMiscFees: misc } = fees;
   const critical = dataQuality.filter(issue => issue.severity === 'critical').length;
   const byId = new Map(feeRows.map(row => [row.id, row]));
@@ -65,10 +87,9 @@ export function FeeFindings({ facts }: { facts: FinancialFacts }) {
       {dataQuality.map(issue => <div key={issue.id} className="rounded-lg bg-white p-3 text-xs leading-5">
         <strong className={issue.severity === 'critical' ? 'text-rose-800' : 'text-ink'}>{text(issue.title)}</strong>
         <p>{text(issue.diagnosis)}</p><p className="text-slate-600">{text(issue.suggestion)}</p>
-        {issue.code === 'UNNAMED_MERCHANT_SPIKE' && <Link to="/import" className="font-bold text-brand">核对导入列 →</Link>}
-        {issue.code === 'HIGH_UNCERTAIN_RATIO' && <Link to="/ledger" className="font-bold text-brand">核对流水归类 →</Link>}
+        <Link to={issue.to} className="mt-1 inline-block font-bold text-brand hover:underline">{issue.label} →</Link>
       </div>)}
-      {!dataQuality.length && <p className="text-xs text-slate-600">已检查商户缺失、疑似重复卡、归类和账期设置。</p>}
+      {!dataQuality.length && <p className="text-xs text-slate-600">已检查商户缺失、疑似重复卡、归类、账期与年费规则。</p>}
     </Disclosure>
     <h2 className="pt-2 text-base font-extrabold text-ink">异常费用诊断</h2>
     <Disclosure className="border-slate-200 text-ink" label={`待处理费用 · ${feeGroups.pending.length} 笔 · ${total(feeGroups.pending)}`}>

@@ -67,6 +67,7 @@ async function renderDashboard(initial: LedgerData = DEMO_DATA, hidden = false) 
 
 const focus = () => host.querySelector<HTMLElement>('[aria-label="今日重点决策"]')!;
 const numbers = () => host.querySelector<HTMLElement>('[aria-label="实时财务全景"]')!;
+const repaymentMetric = () => numbers().querySelector<HTMLAnchorElement>('a[href="/cards?tab=statements"]')!;
 const dialog = () => host.querySelector<HTMLElement>('[role="dialog"]')!;
 async function click(label: string, parent: ParentNode = host) {
   const button = Array.from(parent.querySelectorAll('button')).find(el => el.textContent?.includes(label));
@@ -95,7 +96,7 @@ describe('DashboardPage', () => {
     expect(numbers().textContent).toContain(`家庭净资产${formatCents(facts.assets.netWorthCents)}`);
     expect(numbers().textContent).toContain(`本月净消费${formatCents(facts.cashFlow.expenseCents)}`);
     expect(numbers().textContent).toContain(`本月净结余${formatCents(facts.cashFlow.surplusCents)}`);
-    expect(host.textContent).not.toMatch(/今日重点待办|信用卡省心管家|年费与刷免提醒|本期未还款总数/);
+    expect(host.textContent).not.toMatch(/财务待办|今日重点待办|信用卡省心管家|年费与刷免提醒|本期未还款总数/);
     expect(host.textContent).toContain('近 12 个月收支趋势');
     expect(host.textContent).toContain('人物与爱车 · 大额分布');
     await click('看全部消费');
@@ -116,13 +117,64 @@ describe('DashboardPage', () => {
     const grid = host.querySelector('[aria-label="信用卡全景"]')!;
     expect(grid.querySelectorAll('article')).toHaveLength(1);
     expect(grid.querySelector('article')?.textContent).toContain('还差 4 笔免年费');
-    expect(grid.textContent).toContain('展开已还清 / 无欠款（1 张）');
+    expect(grid.textContent).not.toContain('状态正常');
+    expect(grid.textContent).toContain('展开其余 1 张无事卡');
+  });
+
+  it('summarizes an entirely quiet portfolio above the disclosure without expanding it', async () => {
+    const free = { ...card, annualFeePolicy: 'lifetime_free' as const };
+    await renderDashboard({ ...emptyLedger(), cards: [free, { ...free, id: 'blank' }],
+      statements: [{ ...bill, remainingAmountAsOfCents: 0, balanceAsOf: DEMO_TODAY }] });
+    const grid = host.querySelector('[aria-label="信用卡全景"]')!;
+    expect(grid.querySelector('button')?.previousElementSibling?.textContent).toBe('全部 2 张卡状态正常，暂无待还或异常');
+    expect(grid.querySelector('article')).toBeNull();
+    await click('展开其余', grid);
+    expect(grid.querySelectorAll('article')).toHaveLength(2);
+  });
+
+  it('folds paid and unbilled cards separately from expired waivers and data issues', async () => {
+    const free = { ...card, annualFeePolicy: 'lifetime_free' as const };
+    await renderDashboard({ ...emptyLedger(), cards: [
+      { ...free, cardName: '清偿卡' }, { ...free, id: 'blank', cardName: '空白卡' },
+      { ...free, id: 'incomplete', cardName: '待补卡', dueDay: undefined },
+      { ...card, id: 'expired', cardName: '跨年卡', waiverProgressYear: 2025 },
+    ], statements: [{ ...bill, remainingAmountAsOfCents: 0, balanceAsOf: DEMO_TODAY }],
+      transactions: [{ ...projectedOnly.transactions[0], cardId: 'incomplete', transactionDate: DEMO_TODAY }] });
+    const grid = host.querySelector('[aria-label="信用卡全景"]')!;
+    expect(grid.querySelectorAll('article')).toHaveLength(2);
+    expect(grid.textContent).toContain('跨年卡');
+    expect(grid.textContent).toContain('待补卡');
+    expect(grid.textContent).not.toMatch(/清偿卡|空白卡/);
+    expect(grid.querySelector('a[href="/cards?edit=incomplete"]')).not.toBeNull();
+    expect(grid.textContent).toContain('本周期未核对');
+    await click('展开其余 2 张无事卡', grid);
+    const cards = Array.from(grid.querySelectorAll('article')).map(node => node.textContent);
+    expect(cards).toEqual(expect.arrayContaining([expect.stringMatching(/清偿卡.*已还清 ✓/), expect.stringMatching(/空白卡.*暂无账单/)]));
+    await click('收起其余 2 张无事卡', grid);
+    expect(grid.querySelectorAll('article')).toHaveLength(2);
+  });
+
+  it('sums only remaining formal periods on the card and overview but pays just the nearest bill', async () => {
+    await renderDashboard({ ...projectedOnly, statements: [
+      { ...bill, statementPeriod: '2026-11', dueDate: '2026-12-18' },
+      { ...bill, id: 'old', statementPeriod: '2026-10', dueDate: '2026-11-08', statementBalanceCents: 10000, deductedRepaymentCents: 1000 },
+    ] });
+    const tile = host.querySelector('article')!;
+    const summary = '共 2 期累计待还 ¥215.00（最近一期 11-8 到期）';
+    expect(tile.textContent).toContain(summary);
+    expect(numbers().textContent).toContain(summary);
+    expect(repaymentMetric().querySelector('h2')?.textContent).toBe('正式待还');
+    expect(repaymentMetric().querySelector('.overview-amount')?.textContent).toBe('¥215.00');
+    expect(repaymentMetric().textContent).toContain('预估待核对 ¥123.45 · 含预估合计 ¥338.45');
+    await click('登记还款', tile);
+    expect(dialog().textContent).toContain('2026-10 账单 · 剩余待还 ¥90.00');
+    expect(dialog().querySelector<HTMLInputElement>('[name="amount"]')?.value).toBe('90.00');
   });
 
   it('previews and registers a partial payment in place, leaving the original total and a precise receipt link', async () => {
     const { saved, notify } = await renderDashboard({ ...emptyLedger(), cards: [{ ...card, annualFeePolicy: 'lifetime_free' }], statements: [bill] });
     const badge = Array.from(host.querySelectorAll('article span')).find(el => el.textContent === '已逾期 7 天');
-    expect(badge?.classList.contains('bg-rose-600')).toBe(true);
+    expect(badge?.getAttribute('data-urgency')).toBe('critical');
     await click('登记还款', focus());
     expect(dialog().querySelector<HTMLInputElement>('[name="amount"]')!.value).toBe('125.00');
     expect(dialog().querySelector('[name="balance"]')).toBeNull();
@@ -137,15 +189,31 @@ describe('DashboardPage', () => {
     expect(saved[0].repayments).toMatchObject([{ statementId: bill.id, amountCents: 5000 }]);
     expect(focus().textContent).toContain('待还 ¥75.00');
     expect(focus().textContent).toContain('已扣除还款 ¥50.00');
-    expect(numbers().textContent).toContain('正式 ¥75.00 · 预估待核对 ¥0.00');
+    expect(repaymentMetric().textContent).toBe('正式待还¥75.00预估待核对 ¥0.00');
     expect(host.querySelector('a[href="/cards?tab=statements&statement=bill%2Fone"]')).not.toBeNull();
-    expect(notify).toHaveBeenCalledWith(expect.stringContaining('剩余待还 ¥75.00'));
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('已登记部分还款 ¥50.00，本期还剩 ¥75.00'));
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('已登记部分还款 ¥50.00，本期还剩 ¥75.00');
     await click('登记还款', focus());
     await click('确认登记还款', dialog());
     expect(focus().textContent).not.toContain('逾期');
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('已声明还清 ¥75.00，等待银行确认');
+    expect(host.textContent).not.toContain('本期还剩');
     expect(host.querySelector('article')).toBeNull();
-    await click('展开已还清');
+    await click('展开其余');
     expect(host.querySelector('article')?.textContent).toContain('已还清 ✓');
+  });
+
+  it('receipts the actual bank transfer without treating it as bank confirmation', async () => {
+    const account = DEMO_DATA.bankAccounts![0];
+    const { saved } = await renderDashboard({ ...emptyLedger(), cards: [card], statements: [bill], bankAccounts: [account] });
+    await click('登记还款', focus());
+    const select = dialog().querySelector<HTMLSelectElement>('[name="bankAccountId"]')!;
+    await act(async () => { select.value = account.id; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    await click('确认登记还款', dialog());
+    expect(saved[0].accountTransfers).toMatchObject([{ fromAccountId: account.id, linkedPaymentId: saved[0].repayments[0].paymentId }]);
+    expect(saved[0].repayments[0].evidenceType).toBe('user_declared');
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('已关联银行扣款，账实一致');
+    expect(host.textContent).not.toContain('银行已确认还清');
   });
 
   it('shows separate dates, sources and actions when an earlier estimate coexists with a formal bill', async () => {
@@ -156,13 +224,15 @@ describe('DashboardPage', () => {
     expect(focus().textContent).toContain('2 张卡预估账单预计已逾期 · 预计合计 ¥133.45（请先核对银行账单）');
     expect(host.querySelector('article')?.textContent).toContain('还剩 2 天正式待还¥125.00');
     expect(host.querySelector('article')?.textContent).toContain('预计已逾期 7 天预估待核对¥123.45');
-    expect(numbers().textContent).toContain('本期待还合计（含预估）¥258.45正式 ¥125.00 · 预估待核对 ¥133.45');
+    expect(repaymentMetric().querySelector('.overview-amount')?.textContent).toBe('¥125.00');
+    expect(repaymentMetric().textContent).toContain('预估待核对 ¥133.45 · 含预估合计 ¥258.45');
   });
 
   it('verifies an estimate and creates a payment in a single save from the card', async () => {
     const { saved, notify } = await renderDashboard(projectedOnly);
     expect(focus().textContent).toContain('预估待核对 ¥123.45');
-    expect(numbers().textContent).toContain('正式 ¥0.00 · 预估待核对 ¥123.45');
+    expect(repaymentMetric().querySelector('.overview-amount')?.textContent).toBe('¥0.00');
+    expect(repaymentMetric().textContent).toContain('预估待核对 ¥123.45 · 含预估合计 ¥123.45');
     await click('核对账单', host.querySelector('article')!);
     expect(dialog().textContent).toContain('核对预估账单并登记还款');
     expect(dialog().textContent).toContain('2026-12 账单 · 预估待还 ¥123.45');
@@ -177,8 +247,8 @@ describe('DashboardPage', () => {
     expect(saved[0].statements).toMatchObject([{ cardId: card.id, statementPeriod: '2026-12', statementBalanceCents: 12500 }]);
     expect(saved[0].repayments).toMatchObject([{ statementId: saved[0].statements[0].id, amountCents: 5000, paidDate: '2026-12-29' }]);
     expect(host.querySelector('[role="dialog"]')).toBeNull();
-    expect(numbers().textContent).toContain('正式 ¥75.00 · 预估待核对 ¥0.00');
-    expect(notify).toHaveBeenCalledWith(expect.stringContaining('待银行确认'));
+    expect(repaymentMetric().textContent).toBe('正式待还¥75.00预估待核对 ¥0.00');
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('已登记部分还款 ¥50.00，本期还剩 ¥75.00'));
   });
 
   it('keeps original, imported and snapshot amounts separate in the quick confirmation form', async () => {
@@ -197,7 +267,7 @@ describe('DashboardPage', () => {
     await click('确认建档并登记', dialog());
     expect(saved[0].statements).toMatchObject([{ statementBalanceCents: 10000, deductedRepaymentCents: 4000,
       remainingAmountAsOfCents: 5500, balanceAsOf: '2026-12-28' }]);
-    expect(numbers().textContent).toContain('正式 ¥35.00');
+    expect(repaymentMetric().querySelector('.overview-amount')?.textContent).toBe('¥35.00');
   });
 
   it('offers import in an empty ledger and avoids an all-clear when a bank source is stale', async () => {
@@ -205,6 +275,7 @@ describe('DashboardPage', () => {
     expect(focus().textContent).toContain('导入第一份账单');
     expect(focus().querySelector('a[href="/import"]')).not.toBeNull();
     expect(focus().textContent).not.toContain('无需处理');
+    expect(host.textContent).not.toContain('状态正常');
   });
 
   it('reloads and recalculates after local mail sync and honours its missing-card signal', async () => {

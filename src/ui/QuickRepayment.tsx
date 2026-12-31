@@ -1,26 +1,35 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import NumberFlow from '@number-flow/react';
 import { Link } from 'react-router-dom';
 import { ChevronRight } from 'lucide-react';
 import {
-  cardAnnualFeeHeadline, commitRepayment, parseMoneyToCents, previewRepayment, repaymentCountdown,
-  type Card, type LedgerData, type ProjectedStatement, type RepaymentCard, type StatementOverview,
+  cardAnnualFeeHeadline, commitRepayment, latestClosedCycle, parseMoneyToCents, previewRepayment, repaymentCountdown,
+  type Card, type FinancialFacts, type LedgerData, type ProjectedStatement, type RepaymentCard, type StatementOverview,
 } from '../domain';
+import { AnimatedMoney } from './AnimatedMoney';
 import { Button, cn, Field, inputClass, Modal } from './components';
 import { useLedger } from './context';
 import { usePrivacy } from './privacy';
 import { BankOptions } from './QuickBooking';
 
-const badgeStyles = {
-  critical: 'bg-rose-600 text-white',
-  soon: 'bg-orange-100 text-orange-800',
-  watch: 'bg-blue-100 text-blue-800',
-  safe: 'bg-emerald-100 text-emerald-800',
-  unset: 'bg-slate-100 text-slate-600',
-};
+const animateDays = typeof Element !== 'undefined' && typeof Element.prototype.animate === 'function';
 
-export function RepaymentBadge({ urgency, statusLabel }: Pick<RepaymentCard, 'urgency' | 'statusLabel'>) {
-  return <span className={cn('inline-flex shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-extrabold tabular-nums',
-    badgeStyles[urgency])}>{statusLabel}</span>;
+function RepaymentBadge({ urgency, children }: { urgency: RepaymentCard['urgency']; children: ReactNode }) {
+  return <span className="repayment-status" data-urgency={urgency}>{children}</span>;
+}
+
+export function Countdown({ days, projected, paid, badge }: {
+  days: number | null; projected?: boolean; paid?: boolean; badge?: boolean;
+}) {
+  const { urgency, statusLabel } = repaymentCountdown(days, projected, paid);
+  let label: ReactNode = statusLabel;
+  if (animateDays && days !== null && days !== 0) {
+    const value = Math.abs(days);
+    const [prefix, suffix] = statusLabel.split(String(value));
+    label = <NumberFlow value={value} prefix={prefix} suffix={suffix} format={{ useGrouping: false }}
+      transformTiming={{ duration: 360, easing: 'ease-out' }} spinTiming={{ duration: 360, easing: 'ease-out' }} />;
+  }
+  return badge ? <RepaymentBadge urgency={urgency}>{label}</RepaymentBadge> : <>{label}</>;
 }
 
 export function PaymentFields() {
@@ -37,7 +46,26 @@ export function PaymentFields() {
 }
 
 type Bill = StatementOverview | ProjectedStatement;
-type Receipt = (statementId: string) => void;
+export type PaymentReceipt = {
+  statementId: string; cardName: string; period: string; amountCents: number; remainingCents: number; linked: boolean;
+};
+type Receipt = (receipt: PaymentReceipt) => void;
+
+function receiptMessage(receipt: PaymentReceipt, format: (cents: number) => string) {
+  const { amountCents, remainingCents, linked } = receipt;
+  const transfer = '已关联银行扣款，账实一致';
+  if (remainingCents > 0) return `已登记部分还款 ${format(amountCents)}，本期还剩 ${format(remainingCents)}${linked ? ` · ${transfer}` : ''}`;
+  return linked ? transfer : `已声明还清 ${format(amountCents)}，等待银行确认`;
+}
+
+export function ReceiptLink({ receipt }: { receipt: PaymentReceipt }) {
+  const { formatCents, text } = usePrivacy();
+  return <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-100 bg-white px-4 py-3 text-sm tabular-nums">
+    <div><span className="mr-2 text-xs text-slate-500">{text(receipt.cardName)} · {receipt.period}</span>
+      <strong className="text-teal-800">{receiptMessage(receipt, formatCents)}</strong></div>
+    <Link className="font-semibold text-brand hover:underline" to={`/cards?tab=statements&statement=${encodeURIComponent(receipt.statementId)}`}>核对刚登记的还款 →</Link>
+  </div>;
+}
 
 export function BankBalanceFields({ quick = false }: { quick?: boolean }) {
   const { repository } = useLedger();
@@ -70,7 +98,7 @@ function readFields(form: HTMLFormElement) {
   return values;
 }
 
-export function QuickRepayment({ card, bill, onPaid }: { card: Card; bill: Bill; onPaid?: Receipt }) {
+export function QuickRepayment({ card, bill, onPaid, prominent }: { card: Card; bill: Bill; onPaid?: Receipt; prominent?: boolean }) {
   const { data, repository, updateData, notify } = useLedger();
   const { formatCents, hidden, text } = usePrivacy();
   const [draft, setDraft] = useState<ReturnType<typeof previewDraft>>();
@@ -84,7 +112,7 @@ export function QuickRepayment({ card, bill, onPaid }: { card: Card; bill: Bill;
       dueDate: 'statement' in bill ? bill.statement.dueDate : bill.dueDate }));
   };
   const close = () => { if (!busy) setDraft(undefined); };
-  const trigger = <Button type="button" className="shrink-0 whitespace-nowrap" onClick={open} aria-haspopup="dialog">
+  const trigger = <Button type="button" variant={prominent ? 'secondary' : 'soft'} className="shrink-0 whitespace-nowrap" onClick={open} aria-haspopup="dialog">
     {'statement' in bill ? '登记还款' : '核对账单'}
   </Button>;
   if (!draft) return trigger;
@@ -109,8 +137,10 @@ export function QuickRepayment({ card, bill, onPaid }: { card: Card; bill: Bill;
       const { next, statementId, remainingCents } = commitRepayment(data, preview);
       await updateData(next);
       setDraft(undefined);
-      notify(`${card.cardName} · ${period} 已登记${remainingCents ? `部分还款，剩余待还 ${formatCents(remainingCents)}` : '还清'}，待银行确认`);
-      onPaid?.(statementId);
+      const receipt = { statementId, cardName: card.cardName, period, amountCents: preview.amountCents,
+        remainingCents, linked: !!preview.input.bankAccountId };
+      notify(`${card.cardName} · ${period} ${receiptMessage(receipt, formatCents)}`);
+      onPaid?.(receipt);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '还款保存失败，请重试');
     } finally { setBusy(false); }
@@ -156,51 +186,75 @@ export function QuickRepayment({ card, bill, onPaid }: { card: Card; bill: Bill;
   </>;
 }
 
+function CumulativeDue({ row }: { row: RepaymentCard }) {
+  const [, month, day] = row.openStatements[0].statement.dueDate.split('-');
+  return <span className="tabular-nums">共 {row.openStatements.length} 期累计待还 <AnimatedMoney cents={row.knownRemainingCents} className="font-bold text-ink" />（最近一期 {Number(month)}-{Number(day)} 到期）</span>;
+}
+
+export function RepaymentBreakdown({ overview, primary = 'total' }: {
+  overview: FinancialFacts['repayment']; primary?: 'formal' | 'total';
+}) {
+  const multiple = overview.cards.filter(row => row.openStatements.length > 1);
+  return <>
+    {primary === 'total' && <>正式 <AnimatedMoney cents={overview.knownRemainingCents} /> · </>}
+    预估待核对 <AnimatedMoney cents={overview.projectedRemainingCents} />
+    {primary === 'formal' && overview.projectedRemainingCents > 0 && <> · 含预估合计 <AnimatedMoney cents={overview.totalDueCents} /></>}
+    {multiple.map(row => <span key={row.card.id} className="mt-1 block">{row.card.bankName} · {row.card.last4} <CumulativeDue row={row} /></span>)}
+  </>;
+}
+
 /** Each countdown travels with its own source, amount and payment target. */
 export function RepaymentLines({ row, actions, onPaid }: { row: RepaymentCard; actions?: boolean; onPaid?: Receipt }) {
-  const { formatCents } = usePrivacy();
+  const { repository } = useLedger();
   const { card, openStatements, projectedStatement, formalDaysLeft, projectedDaysLeft } = row;
   const first = openStatements[0];
+  if (!first && !projectedStatement) {
+    const latest = row.settledStatements[0]?.statement;
+    if (latest?.coverageStatus === 'missing') return <RepaymentBadge urgency="soon">账单待核对</RepaymentBadge>;
+    if (!latest || latest.statementPeriod < latestClosedCycle(card, repository.today).period) {
+      return <RepaymentBadge urgency="unset">暂无账单</RepaymentBadge>;
+    }
+    return <RepaymentBadge urgency={row.urgency}>{row.statusLabel}</RepaymentBadge>;
+  }
   const line = (bill: Bill, days: number | null) => {
     const formal = 'statement' in bill;
     return <span className="flex flex-wrap items-center justify-between gap-2">
       <span className="flex flex-wrap items-center gap-2">
-        <RepaymentBadge {...repaymentCountdown(days, !formal)} />
-        <span className="text-xs font-semibold text-slate-600">{formal ? openStatements.length > 1 ? `${openStatements.length} 期·最近` : '正式待还' : '预估待核对'}
-          <strong className="ml-1 text-base font-extrabold tabular-nums text-ink">{formatCents(bill.remainingCents)}</strong>
+        <Countdown badge days={days} projected={!formal} />
+        <span className="text-xs font-semibold text-slate-600">{formal ? openStatements.length > 1 ? '最近一期' : '正式待还' : '预估待核对'}
+          <strong className="ml-1 text-base font-extrabold tabular-nums text-ink"><AnimatedMoney cents={bill.remainingCents} /></strong>
         </span>
       </span>
       {actions && <QuickRepayment card={card} bill={bill} onPaid={onPaid} />}
     </span>;
   };
   return <span className="block space-y-2">
+    {openStatements.length > 1 && <span className="block text-xs leading-5 text-slate-600"><CumulativeDue row={row} /></span>}
     {first && line(first, formalDaysLeft)}
     {projectedStatement && line(projectedStatement, projectedDaysLeft)}
-    {!first && !projectedStatement && <RepaymentBadge urgency={row.urgency}
-      statusLabel={row.settledStatements[0]?.statement.coverageStatus === 'missing' ? '账单待核对'
-        : row.settledStatements.length ? row.statusLabel : '暂无已知待还'} />}
   </span>;
 }
 
-export function CardSnapshot({ card, row, onInspect, onPaid }: {
+export function CardSnapshot({ card, row, onInspect, onPaid, attention }: {
   card: Card; row?: RepaymentCard; onInspect?: () => void; onPaid?: Receipt;
+  attention?: { to: string; label: string };
 }) {
   const { text } = usePrivacy();
   const { repository } = useLedger();
   const headline = cardAnnualFeeHeadline(card, repository.today);
   const gap = card.status === 'active' && headline.status === 'action_needed';
-  const identity = <><span className="min-w-0 break-words border-l-4 pl-2.5" style={{ borderColor: card.themeColor }}>
+  const identity = <><span className="min-w-0 break-words border-l-2 pl-2.5" style={{ borderColor: card.themeColor }}>
     {card.bankName} · {card.cardName} <span className="whitespace-nowrap text-slate-500">· {card.last4}{card.status === 'archived' && ' · 已归档'}</span>
   </span><ChevronRight size={16} className="shrink-0 text-slate-400" /></>;
   const identityStyle = 'flex w-full items-center justify-between gap-1 text-left text-sm font-extrabold text-ink hover:text-brand';
-  return <article className={cn('flex min-w-0 flex-col gap-3 rounded-2xl border bg-white p-4 shadow-sm',
-    row?.urgency === 'critical' ? 'border-rose-200' : row?.urgency === 'soon' ? 'border-orange-200' : 'border-slate-200')}>
+  return <article className="card-snapshot flex min-w-0 flex-col rounded-2xl bg-white">
     <h3>{onInspect ? <button type="button" className={identityStyle} onClick={onInspect} aria-haspopup="dialog">{identity}</button>
       : <Link className={identityStyle} to={`/cards?tab=statements&card=${encodeURIComponent(card.id)}`}>{identity}</Link>}</h3>
     {row ? <RepaymentLines row={row} actions onPaid={onPaid} /> : <span className="text-xs text-slate-500">无待还账单</span>}
-    <div className="mt-auto border-t border-slate-100 pt-2 text-xs">
+    <div className="mt-auto flex flex-wrap justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
       {gap ? <Link className="font-extrabold text-amber-800 hover:underline" to={`/cards?waiver=${encodeURIComponent(card.id)}`}>
         {text(headline.badge)} →</Link> : <span className="font-medium text-slate-500">{text(headline.badge)}</span>}
+      {attention && <Link className="font-semibold text-brand hover:underline" to={attention.to}>{attention.label} →</Link>}
     </div>
   </article>;
 }

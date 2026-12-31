@@ -6,7 +6,8 @@ import { CATEGORIES, TRANSACTION_TYPES, appendTransactions, categoryRules, getBa
 import { CategoryDialog, LedgerTools } from './CategoryTools';
 import { BENEFICIARY_LABELS, CAR_CATEGORIES, NATURE_LABELS, physicalSubjects, recurringMerchants, spendingProfile } from '../domain';
 import { WorkTransfer } from './WorkLedger';
-import { BankBalanceFields, CardSnapshot, QuickRepayment, RepaymentBadge, RepaymentLines } from './QuickRepayment';
+import { BankBalanceFields, CardSnapshot, Countdown, QuickRepayment, ReceiptLink, RepaymentBreakdown, RepaymentLines, type PaymentReceipt } from './QuickRepayment';
+import { AnimatedMoney } from './AnimatedMoney';
 import { FeeFindings } from './FeeFindings';
 import { CardEntry, NumberInput, cents, field } from './CardEntry';
 import { CollectionGuide } from './CollectionGuide';
@@ -14,9 +15,9 @@ import { billLast4, MailBillImporter, type ParsedMailBill } from './MailBillImpo
 import { ImportPreflightPanel, MerchantColumnPicker } from './ImportPreflightPanel';
 import { BatchCardEditorModal, CardTransactionsModal } from './CardDetailPanel';
 import {
-  buildRepaymentOverview, getFinancialFacts, checkCents, confirmProjectedStatement, daysUntil, parseMoneyToCents,
+  buildRepaymentOverview, calculateStatementPaymentStatus, getFinancialFacts, checkCents, confirmProjectedStatement, daysUntil, parseMoneyToCents,
   importBankKey, importImpact, importSignature, isUnnamedExpense, remapMerchant, runImportPreflight, type ImportPreflight,
-  importStatementSummary, originalStatementBalance, repaymentCountdown, spendingAccounts, statementCycle, statementTransactions, withJournal,
+  importStatementSummary, originalStatementBalance, spendingAccounts, statementCycle, statementTransactions, withJournal,
 } from '../domain';
 import type { Card, Category, CoverageStatus, LedgerData, ProjectedStatement, RepaymentCard, Statement, StatementOverview, Transaction } from '../domain';
 import { importedReviewStatus, parseImportSource, parseMarkdownTable, rowsToTransactions, type ImportRowFailure, type ParsedImportRow, type RawImportedRow, fileFingerprint } from '../domain/importers';
@@ -41,14 +42,26 @@ function CardForm({ initial, onSave, onClose }: { initial?: Card; onSave: (state
 
 export function CardsPage() {
   const { data, dataRevision, updateData, notify, repository } = useLedger();
-  const [editor, setEditor] = useState<{ card?: Card; baseRevision?: number }>();
+  const [params, setParams] = useSearchParams();
+  const [editor, setEditor] = useState<{ card?: Card; baseRevision?: number } | undefined>(() => {
+    const card = data.cards.find(item => item.id === params.get('edit'));
+    return card && { card, baseRevision: dataRevision };
+  });
+  function closeEditor() {
+    setEditor(undefined);
+    if (params.has('edit')) {
+      const query = new URLSearchParams(params);
+      query.delete('edit');
+      setParams(query, { replace: true });
+    }
+  }
   const [saving, setSaving] = useState(false);
   const [showBatchEdit, setShowBatchEdit] = useState(false);
   const [inspectingId, setInspectingId] = useState<string>();
   const inspecting = data.cards.find(card => card.id === inspectingId);
   const [showArchived, setShowArchived] = useState(false);
   const facts = useMemo(() => getFinancialFacts(data, repository.today), [data, repository.today]);
-  const [paidStatementId, setPaidStatementId] = useState<string>();
+  const [receipt, setReceipt] = useState<PaymentReceipt>();
   const saveCard = async (form: CardFormState) => {
     if (!editor || saving) return;
     const editing = editor.card;
@@ -61,7 +74,7 @@ export function CardsPage() {
         tags: form.tags.split(',').map(tag => tag.trim()).filter(Boolean), status: editing?.status ?? 'active', themeColor: form.themeColor };
       const cards = editing ? data.cards.map(item => item.id === card.id ? card : item) : [...data.cards, card];
       await updateData({ ...data, cards }, editor.baseRevision);
-      setEditor(undefined);
+      closeEditor();
       notify(editing ? '卡片资料已更新' : '卡片已新增');
     } catch (error) { notify(saveError(error), 'error'); }
     finally { setSaving(false); }
@@ -75,6 +88,12 @@ export function CardsPage() {
   };
   const visible = facts.repayment.cards.filter(row => showArchived || row.card.status === 'active' || row.totalDueCents > 0);
   const archived = showArchived ? data.cards.filter(card => card.status === 'archived' && !visible.some(row => row.card.id === card.id)) : [];
+  const compare = data.cards.find(card => card.id === params.get('compare') && card.status === 'active');
+  const peers = compare ? visible.filter(({ card }) => card.status === 'active' && card.bankName.trim() === compare.bankName.trim()) : [];
+  const comparison = useRef<HTMLElement>(null);
+  useEffect(() => { comparison.current?.scrollIntoView?.({ block: 'start' }); }, [compare?.id]);
+  const renderCard = (row: RepaymentCard) => <CardSnapshot key={row.card.id} card={row.card} row={row}
+    onInspect={() => setInspectingId(row.card.id)} onPaid={setReceipt} />;
   return <div className="space-y-6">
     <SectionHeading
       eyebrow="cards & annual fees"
@@ -86,9 +105,20 @@ export function CardsPage() {
         <Button onClick={() => setEditor({ baseRevision: dataRevision })}><Plus size={17} />新增卡片</Button>
       </div>}
     />
-    {paidStatementId && <Link className="text-sm font-bold text-brand" to={`/cards?tab=statements&statement=${encodeURIComponent(paidStatementId)}`}>核对刚登记的还款 →</Link>}
+    {receipt && <ReceiptLink receipt={receipt} />}
+    {compare && <section ref={comparison} aria-label="同银行卡片核对" className="scroll-mt-28 rounded-2xl border border-amber-200 bg-amber-50/50 p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+        <h3 className="font-bold text-amber-900">{compare.bankName} · 核对疑似重复卡 {compare.last4}</h3>
+        <Link to="/cards" className="text-xs font-semibold text-brand">结束对比</Link>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{peers.map(row => <div key={row.card.id}>
+        {renderCard(row)}
+        <p className="mt-2 text-xs text-slate-600">{row.card.id === compare.id && <strong className="text-amber-800">疑似重复 · </strong>}
+          账单日 {row.card.billingDay ?? '未设'} · 还款日 {row.card.dueDay ?? '未设'}</p>
+      </div>)}</div>
+    </section>}
     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-      {visible.map(row => <CardSnapshot key={row.card.id} card={row.card} row={row} onInspect={() => setInspectingId(row.card.id)} onPaid={setPaidStatementId} />)}
+      {visible.filter(row => !peers.includes(row)).map(renderCard)}
       {archived.map(card => <CardSnapshot key={card.id} card={card} onInspect={() => setInspectingId(card.id)} />)}
     </div>
     {!visible.length && !archived.length && <EmptyState title="还没有卡片" detail="添加第一张卡片，开始建立本地账本。" />}
@@ -99,7 +129,7 @@ export function CardsPage() {
         <Archive size={14} />{card.status === 'archived' ? '恢复' : '归档'} · {card.cardName} · {card.last4}
       </Button>)}</div>
     </details>}
-    {editor && <CardForm initial={editor.card} onSave={saveCard} onClose={() => { if (!saving) setEditor(undefined); }} />}
+    {editor && <CardForm initial={editor.card} onSave={saveCard} onClose={() => { if (!saving) closeEditor(); }} />}
     {showBatchEdit && <BatchCardEditorModal onClose={() => setShowBatchEdit(false)} />}
     {inspecting && <CardTransactionsModal card={inspecting} transactions={data.transactions}
       onEditCard={() => setEditor({ card: inspecting, baseRevision: dataRevision })} onClose={() => setInspectingId(undefined)} />}
@@ -180,16 +210,18 @@ function StatementFlow({ card, period, projected }: { card: Card; period: string
   </div>;
 }
 
-function PaymentRecords({ payments }: { payments: StatementOverview['payments'] }) {
+function PaymentRecords({ statement, payments }: Pick<StatementOverview, 'statement' | 'payments'>) {
   const { data, updateData, notify } = useLedger();
   const { formatCents, text } = usePrivacy();
   const [busy, setBusy] = useState(false);
   async function upgrade(paymentId: string) {
     setBusy(true);
     try {
-      await updateData({ ...data, repayments: data.repayments.map(payment => payment.paymentId === paymentId
-        ? { ...payment, evidenceType: 'bank_confirmed' as const } : payment) });
-      notify('已升级为银行确认，原还款记录和扣款关联已保留');
+      const confirm = (payment: StatementOverview['payments'][number]) => payment.paymentId === paymentId
+        ? { ...payment, evidenceType: 'bank_confirmed' as const } : payment;
+      await updateData({ ...data, repayments: data.repayments.map(confirm) });
+      const paid = calculateStatementPaymentStatus(statement, payments.map(confirm)) === 'bank_confirmed_paid';
+      notify(paid ? '银行已确认还清' : '银行已确认本笔还款');
     } catch (reason) {
       notify(reason instanceof Error ? reason.message : '银行确认保存失败', 'error');
     } finally { setBusy(false); }
@@ -226,12 +258,12 @@ function FormalBill({ card, row, targeted }: { card: Card; row: StatementOvervie
       <CoverageBadge status={statement.coverageStatus} />
       {paymentStatus !== 'unpaid' && <PaymentStatusBadge status={paymentStatus} />}
       <span className="text-xs text-slate-500 sm:ml-auto">到期日 {statement.dueDate}</span>
-      <RepaymentBadge {...repaymentCountdown(remainingCents ? daysLeft : null, false, paymentStatus !== 'unknown')} />
+      <Countdown badge days={remainingCents ? daysLeft : null} paid={paymentStatus !== 'unknown'} />
     </div>
     <dl className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs text-slate-500 sm:grid-cols-3">
       <div><dt>本期应还</dt><dd className="mt-1 text-base font-bold tabular-nums text-ink">{formatCents(statement.statementBalanceCents)}</dd></div>
       <div><dt>已还</dt><dd className="mt-1 text-base font-bold tabular-nums text-emerald-700">{formatCents(paidCents)}</dd></div>
-      <div><dt>剩余待还</dt><dd className="mt-1 text-lg font-black tabular-nums text-ink">{formatCents(remainingCents)}</dd></div>
+      <div><dt>剩余待还</dt><dd className="mt-1 text-lg font-black tabular-nums text-ink"><AnimatedMoney cents={remainingCents} /></dd></div>
     </dl>
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
       <span>最低还款 {formatCents(statement.minimumPaymentCents)}</span>
@@ -246,20 +278,21 @@ function FormalBill({ card, row, targeted }: { card: Card; row: StatementOvervie
       </Button>
     </div>
     {showFlow && <StatementFlow card={card} period={statement.statementPeriod} />}
-    {payments.length > 0 && <PaymentRecords payments={payments} />}
+    {payments.length > 0 && <PaymentRecords statement={statement} payments={payments} />}
   </article>;
 }
 
 function ProjectedBill({ card, projection }: { card: Card; projection: ProjectedStatement }) {
   const { formatCents } = usePrivacy();
   const { repository } = useLedger();
+  const days = daysUntil(repository.today, projection.dueDate);
   const [confirming, setConfirming] = useState(false);
   const [showFlow, setShowFlow] = useState(false);
   return <article className="space-y-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h4 className="flex flex-wrap items-center gap-2 text-sm font-extrabold">预估账单 · 待核对
-          <RepaymentBadge {...repaymentCountdown(daysUntil(repository.today, projection.dueDate), true)} />
+          <Countdown badge days={days} projected />
         </h4>
         <p className="mt-2 text-sm font-bold">{projection.period} 账单 · {projection.transactionCount} 笔流水</p>
         <p className="mt-1 text-xs text-slate-600">{projection.startDate} 至 {projection.endDate} · 预计到期 {projection.dueDate}</p>
@@ -347,9 +380,10 @@ export function StatementsPage() {
       action={<Button onClick={() => setShowForm(true)} disabled={!active.length}><Plus size={16} />手工新增账单摘要</Button>} />
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <CardSurface>
-        <p className="text-sm font-bold text-slate-600">本期未还款总数</p>
-        <p className={cn('mt-2 text-2xl font-black tabular-nums', overview.totalDueCents ? 'text-ink' : 'text-emerald-700')}>{formatCents(overview.totalDueCents)}</p>
-        <p className="mt-2 text-xs text-slate-500">正式 {formatCents(overview.knownRemainingCents)} · 预估待核对 {formatCents(overview.projectedRemainingCents)} · 未出账 {formatCents(overview.unbilledSpendCents)}</p>
+        <p className="text-sm font-bold text-slate-600">待还合计（含预估）</p>
+        <p className={cn('mt-2 text-2xl font-black tabular-nums', overview.totalDueCents ? 'text-ink' : 'text-emerald-700')}><AnimatedMoney cents={overview.totalDueCents} /></p>
+        <p className="mt-2 text-xs leading-5 text-slate-500"><RepaymentBreakdown overview={overview} />
+          <span className="block">未出账 {formatCents(overview.unbilledSpendCents)}</span></p>
       </CardSurface>
       <CardSurface>
         <p className="text-sm font-bold text-slate-600">已还总额</p>
@@ -406,7 +440,7 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
   const [refundEditor, setRefundEditor] = useState<{ refund: Transaction; baseRevision?: number }>();
   const [allocating, setAllocating] = useState(false);
   const [identifying, setIdentifying] = useState<Transaction>();
-  const [uncertain, setUncertain] = useState(false);
+  const [uncertain, setUncertain] = useState(params.get('uncertain') === '1');
   const [nature, setNature] = useState('');
   const [member, setMember] = useState('');
   const subjects = physicalSubjects(data);
@@ -524,11 +558,23 @@ function LedgerResults({ params }: { params: URLSearchParams }) {
 
 type PreviewRow = { raw: RawImportedRow; parsed: ParsedImportRow; batchId: string };
 
+function unnamedMerchantBatches(data: LedgerData, cardId: string, today: string) {
+  const rows = data.transactions.filter(row => row.cardId === cardId && row.type !== 'excluded' && row.transactionDate <= today
+    && (!row.merchant?.trim() || row.merchant.trim() === '未命名商户'));
+  const ids = new Set(rows.map(row => row.id));
+  const batchIds = new Set(rows.map(row => row.importBatchId));
+  const batches = data.importBatches.filter(batch => batch.status === 'active'
+    && (batchIds.has(batch.id) || batch.transactionIds.some(id => ids.has(id))));
+  return { rows, batches };
+}
+
 export function ImportPage() {
   const [params] = useSearchParams();
   const backup = params.get('tab') === 'backup';
   const { data, dataRevision, mode, updateData, repository, notify, onRestored } = useLedger();
-  const { formatCents } = usePrivacy();
+  const { formatCents, text } = usePrivacy();
+  const unnamedCard = backup ? undefined : data.cards.find(card => card.id === params.get('unnamed') && card.status === 'active');
+  const affected = useMemo(() => unnamedCard && unnamedMerchantBatches(data, unnamedCard.id, repository.today), [data, unnamedCard, repository.today]);
   type BackupPreview = BackupDiff & { raw: string; baseRevision?: number };
   const [paste, setPaste] = useState('');
   const [preview, setPreview] = useState<PreviewRow[]>([]);
@@ -539,7 +585,7 @@ export function ImportPage() {
   const [summaries, setSummaries] = useState<Array<NonNullable<ReturnType<typeof importStatementSummary>> & { last4?: string }>>([]);
   const [rawContent, setRawContent] = useState('');
   const [sourceName, setSourceName] = useState('粘贴导入');
-  const [cardId, setCardId] = useState(spendingAccounts(data).find(card => card.status === 'active')?.id ?? '');
+  const [cardId, setCardId] = useState(unnamedCard?.id ?? spendingAccounts(data).find(card => card.status === 'active')?.id ?? '');
   const [duplicatePolicy, setDuplicatePolicy] = useState<Record<number, boolean>>({});
   const [backupDiff, setBackupDiff] = useState<BackupPreview>();
   const [backupBusy, setBackupBusy] = useState(false);
@@ -860,6 +906,14 @@ export function ImportPage() {
   return <div className="space-y-6">
     <SectionHeading title={backup ? '备份与学习规则' : '多平台采集与导入'} description={backup ? '管理本机备份、消费归类和核实规则。' : '支持表格文件、粘贴和 Markdown；每次导入都可追溯到批次。'}
       action={<Button variant="soft" onClick={() => setSettingsEditor({ baseRevision: dataRevision })}><SlidersHorizontal size={16} />导入规则设置</Button>} />
+    {unnamedCard && affected && affected.rows.length > 0 && <section aria-label="商户缺失批次" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">
+      <h3 className="font-bold">{text(cardName(data, unnamedCard.id))} · {affected.rows.length} 笔商户缺失</h3>
+      <p>核对原文件的商户列，可改用「交易对方」或「交易描述」。</p>
+      {affected.batches.length ? affected.batches.map(batch => <button key={batch.id} type="button"
+        className="mr-4 font-semibold text-brand hover:underline" onClick={() => document.getElementById(`batch-${batch.id}`)?.scrollIntoView?.({ block: 'center' })}>
+        定位批次 · {text(batch.sourceName)}（{batch.createdAt.slice(0, 10)}）↓</button>)
+        : <p>未找到关联导入批次，<Link className="font-semibold text-brand" to={`/ledger?transaction=${encodeURIComponent(affected.rows[0].id)}`}>查看问题流水 →</Link></p>}
+    </section>}
     {!backup && <CollectionGuide />}
     {!backup && <MailBillImporter onLoadRows={readRows} />}
     {!backup ?
@@ -1025,7 +1079,10 @@ export function ImportPage() {
     {!backup && data.importBatches.length > 0 && <CardSurface><SectionHeading eyebrow="import history" title="导入批次" description="整批撤销前会检查人工确认、退款关联和还款挂载依赖。" />
       <div className="space-y-2">{data.importBatches.map(batch => {
         const deps = getBatchRevocationDependencies(data, batch.id);
-        return <div key={batch.id} className="flex flex-wrap items-center gap-3 rounded-xl bg-slate-50 p-3">
+        const highlighted = affected && affected.batches.includes(batch);
+        return <div key={batch.id} id={`batch-${batch.id}`} className={cn('flex flex-wrap items-center gap-3 rounded-xl p-3',
+          highlighted ? 'bg-amber-50 ring-1 ring-amber-300' : 'bg-slate-50')}>
+          {highlighted && <Badge tone="amber">商户缺失</Badge>}
           <div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{batch.sourceName}</p><p className="text-xs text-slate-400">{new Date(batch.createdAt).toLocaleString('zh-CN')} · {batch.transactionIds.length} 笔 · 指纹 {batch.fingerprint}</p></div>
           <Badge tone={batch.status === 'active' ? 'blue' : 'slate'}>{batch.status === 'active' ? '生效中' : '已撤销'}</Badge>
           {batch.status === 'active' && (deps.rollbackBlocker ? <p className="text-xs font-bold text-amber-800">{deps.rollbackBlocker}</p>

@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
+import { startTransition, useCallback, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import { domLayout, LayoutGroup, LazyMotion, m, MotionConfig } from 'motion/react';
 import { conflictMessage, IndexedDbRepository, resetLocalDiskProbe, subscribeLocalDiskRevision, type StorageMode } from '../storage';
-import { getToday, type LedgerData } from '../domain';
+import type { LedgerData } from '../domain';
 import { emptyLedger } from '../storage/demoData';
 import { AppShell, Button } from './components';
 import { PrivacyContext, readPrivacy, savePrivacy, usePrivacy } from './privacy';
 import { QuickBooking } from './QuickBooking';
-import { DashboardPage } from './DashboardPage';
+import { DashboardPage, getDashboardBrief } from './DashboardPage';
 import { CashbackCalculator } from './CashbackCalculator';
 import { TaskCenter } from './TaskCenter';
 import { CardRewards, AnnualValue } from './CardRewards';
@@ -94,7 +94,7 @@ function CardCenter() {
     </div>
     {(tab === 'cards' || tab === 'statements') && <CardFollowUp key={`follow:${key}`} />}
     {tab === 'cashback' ? <CashbackCalculator /> : tab === 'statements' ? <StatementsPage key={key} />
-      : tab === 'rewards' ? <CardRewards key={key} /> : tab === 'value' ? <AnnualValue /> : <CardsPage />}
+      : tab === 'rewards' ? <CardRewards key={key} /> : tab === 'value' ? <AnnualValue /> : <CardsPage key={key} />}
   </div>;
 }
 
@@ -109,12 +109,7 @@ function readInitialMode(): StorageMode {
 }
 
 export function App() {
-  const [mode, setModeState] = useState<StorageMode>(readInitialMode);
   const [hidden, setHidden] = useState(readPrivacy);
-  function setMode(next: StorageMode) {
-    try { localStorage.setItem(MODE_STORAGE_KEY, next); } catch { /* ignore */ }
-    setModeState(next);
-  }
   function togglePrivacy() {
     savePrivacy(!hidden);
     setHidden(!hidden);
@@ -124,14 +119,45 @@ export function App() {
       <LazyMotion features={domLayout}>
         <PrivacyContext.Provider value={hidden}><HashRouter>
           <ScrollToTop />
-          <Workspace key={mode} mode={mode} onModeChange={setMode} onPrivacy={togglePrivacy} />
+          <LedgerRouter onPrivacy={togglePrivacy} />
         </HashRouter></PrivacyContext.Provider>
       </LazyMotion>
     </MotionConfig>
   );
 }
 
-function Workspace({ mode, onModeChange, onPrivacy }: { mode: StorageMode; onModeChange: (mode: StorageMode) => void; onPrivacy: () => void }) {
+function LedgerRouter({ onPrivacy }: { onPrivacy: () => void }) {
+  const [params, setParams] = useSearchParams();
+  const [preferred, setPreferred] = useState<StorageMode>(readInitialMode);
+  const requested = params.get('mode');
+  // Resolve before mounting the repository or any route-specific forms, including on hash changes.
+  const mode = requested === 'personal' || requested === 'demo' ? requested : preferred;
+  const revision = params.get('revision') ?? '';
+  const deepLinkRevision = /^\d+$/.test(revision) && Number.isSafeInteger(Number(revision)) ? Number(revision) : undefined;
+  function remember(next: StorageMode) {
+    setPreferred(next);
+    try { localStorage.setItem(MODE_STORAGE_KEY, next); } catch { /* Session preference only. */ }
+  }
+  useLayoutEffect(() => {
+    if (mode !== preferred) remember(mode);
+  }, [mode, preferred]);
+  function switchLedger(next: StorageMode) {
+    if (next === mode) return;
+    startTransition(() => {
+      // A deliberate switch must not carry a statement/card target or revision to the other ledger.
+      const tab = params.get('tab');
+      if (params.size) setParams(tab ? { tab } : {}, { replace: true });
+      remember(next);
+    });
+  }
+  return <Workspace key={mode} mode={mode} onModeChange={switchLedger} onPrivacy={onPrivacy}
+    switched={mode !== preferred} deepLinkRevision={deepLinkRevision} />;
+}
+
+function Workspace({ mode, onModeChange, onPrivacy, switched, deepLinkRevision }: {
+  mode: StorageMode; onModeChange: (mode: StorageMode) => void; onPrivacy: () => void;
+  switched: boolean; deepLinkRevision?: number;
+}) {
   const { text } = usePrivacy();
   const repository = useMemo(() => new IndexedDbRepository(mode), [mode]);
   const [snapshot, setSnapshot] = useState<{ data: LedgerData; revision?: number }>();
@@ -144,8 +170,15 @@ function Workspace({ mode, onModeChange, onPrivacy }: { mode: StorageMode; onMod
   const ready = !!snapshot;
   const syncing = (!ready && connecting) || resetting;
   const today = repository.today;
-  const todayBrief = useMemo(() => !ready || syncing ? undefined : getToday(data, today), [ready, syncing, data, today]);
+  const todayBrief = useMemo(() => !ready || syncing ? undefined : getDashboardBrief(data, today), [ready, syncing, data, today]);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' }>();
+  const notify = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
+    setToast({ message, tone });
+  }, []);
+
+  useEffect(() => {
+    if (switched) notify(`已按深链切换至${mode === 'demo' ? '演示库' : '个人库'}`);
+  }, [switched, mode, notify]);
 
   useEffect(() => {
     if (!toast) return;
@@ -208,9 +241,6 @@ function Workspace({ mode, onModeChange, onPrivacy }: { mode: StorageMode; onMod
       throw error;
     }
   };
-  const notify = (message: string, tone: 'success' | 'error' = 'success') => {
-    setToast({ message, tone });
-  };
   const resetDemo = async () => {
     if (!ready || syncing || !window.confirm('将演示库恢复为初始虚构数据？个人库不会受到影响。')) return;
     setResetting(true);
@@ -227,6 +257,10 @@ function Workspace({ mode, onModeChange, onPrivacy }: { mode: StorageMode; onMod
       {connectionError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-amber-50 p-4 text-sm font-semibold text-amber-900">
         <span>{connectionError}</span><Button disabled={connecting} onClick={reconnect}>{connecting ? '连接中…' : '重新连接'}</Button>
       </div>}
+      {deepLinkRevision !== undefined && dataRevision !== undefined && dataRevision > deepLinkRevision &&
+        <div role="alert" className="sticky top-16 z-20 mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold tabular-nums text-amber-900">
+          账本已更新至最新版（第 {dataRevision} 版），请按当前实时余额重新核对后再提交
+        </div>}
       {ready && !syncing && <Routes>
         <Route path="/" element={<DashboardPage />} />
         {['/analytics', '/entities', '/ledger'].map(path => <Route key={path} path={path} element={<SpendingCenter />} />)}

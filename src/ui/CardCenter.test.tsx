@@ -40,8 +40,70 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   resetLocalDiskProbe();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('opens a stale MCP link in the requested ledger before loading a statement and rechecks live revisions', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const storage = new Map([['spendlens.storage.mode', 'personal']]);
+  vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value) });
+  const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal('EventSource', vi.fn(() => stream));
+  const snapshot = (revision: number) => Response.json(DEMO_DATA, { headers: { 'X-Ledger-Revision': String(revision) } });
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ok: true, storage: 'sqlite' }))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => setTimeout(() => resolve(snapshot(4)), 500)))
+    .mockResolvedValueOnce(snapshot(5))
+    .mockResolvedValueOnce(Response.json(emptyLedger(), { headers: { 'X-Ledger-Revision': '1' } }));
+  vi.stubGlobal('fetch', request);
+  resetLocalDiskProbe();
+  window.history.replaceState(null, '', '/#/cards?tab=statements&statement=st-01&mode=demo&revision=0');
+  await act(async () => root.render(<App key="mcp-link" />));
+  expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/health', '/api/ledger/demo']);
+  expect(storage.get('spendlens.storage.mode')).toBe('demo');
+  expect(host.textContent).toContain('已按深链切换至演示库');
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(host.querySelector('button[aria-current="true"]')?.textContent).toContain(DEMO_DATA.cards[0].cardName);
+  expect(host.querySelector('main > [role="alert"]')?.textContent).toBe('账本已更新至最新版（第 4 版），请按当前实时余额重新核对后再提交');
+  await act(async () => stream.dispatchEvent(new MessageEvent('revision', { data: JSON.stringify({ mode: 'demo', revision: 5 }) })));
+  // Loading the ledger and receiving a revision must not restart the switch notification timer.
+  await act(async () => { await vi.advanceTimersByTimeAsync(2699); });
+  expect(host.textContent).toContain('已按深链切换至演示库');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(host.textContent).not.toContain('已按深链切换');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('第 5 版');
+  await click('SpendLens', host);
+  await click('个人模式', host);
+  expect(request.mock.calls.at(-1)?.[0]).toBe('/api/ledger/personal');
+  expect(window.location.hash).toBe('#/cards?tab=statements');
+  expect(host.textContent).not.toMatch(/账本已更新|已按深链切换|星海臻享白金卡/);
+});
+
+it('switches on a new hash and ignores invalid, equal or newer deep link revisions', async () => {
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+  vi.stubGlobal('EventSource', vi.fn(() => Object.assign(new EventTarget(), { close: vi.fn() })));
+  const snapshot = (cardName: string) => Response.json({ ...emptyLedger(), cards: [{ ...DEMO_DATA.cards[0], cardName }] },
+    { headers: { 'X-Ledger-Revision': '3' } });
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ok: true, storage: 'sqlite' }))
+    .mockResolvedValueOnce(snapshot('演示卡')).mockResolvedValueOnce(snapshot('个人卡'));
+  vi.stubGlobal('fetch', request);
+  resetLocalDiskProbe();
+  await act(async () => root.render(<App key="mcp-navigation" />));
+  const navigate = (query: string) => act(async () => {
+    window.history.replaceState(null, '', `/#/cards?${query}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  for (const revision of ['', '-1', '0.1', '1e0', '3', '7']) {
+    await navigate(`mode=invalid&revision=${revision}`);
+    expect(host.textContent).toContain('演示卡');
+    expect(host.textContent).not.toMatch(/账本已更新|已按深链切换/);
+  }
+  await navigate('mode=personal&revision=3');
+  expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/health', '/api/ledger/demo', '/api/ledger/personal']);
+  expect(host.textContent).toContain('已按深链切换至个人库');
+  expect(host.textContent).toContain('个人卡');
+  expect(host.textContent).not.toMatch(/演示卡|账本已更新/);
 });
 
 it('refreshes cards on SQLite revisions and ignores an old reload after switching ledgers', async () => {
@@ -252,6 +314,94 @@ it('opens an expired waiver with zero completed and saves the current assessment
   expect(host.textContent).toContain('还差 9 笔免年费');
 });
 
+it('distinguishes confirming one payment from confirming the full statement', async () => {
+  const card = DEMO_DATA.cards[0];
+  let ledger: LedgerData = {
+    ...emptyLedger(), cards: [card], statements: [{ id: 'bill', cardId: card.id, statementPeriod: '2026-12',
+      statementBalanceCents: 15000, minimumPaymentCents: 1500, dueDate: DEMO_TODAY, coverageStatus: 'summary_only' }],
+    repayments: [5000, 10000].map((amountCents, index) => ({ paymentId: `payment-${index}`, statementId: 'bill', cardId: card.id,
+      amountCents, paidDate: DEMO_TODAY, evidenceType: 'user_declared' })),
+  };
+  vi.spyOn(IndexedDbRepository.prototype, 'load').mockImplementation(async () => ledger);
+  vi.spyOn(IndexedDbRepository.prototype, 'save').mockImplementation(async next => { ledger = next; });
+  window.history.replaceState(null, '', '/#/cards?tab=statements&statement=bill&mode=demo&revision=0');
+  await act(async () => root.render(<App key="confirm-payment" />));
+  expect(host.textContent).not.toMatch(/已按深链切换|账本已更新/);
+  await click('升级为银行确认');
+  expect(host.querySelector('[role="status"]')?.textContent).toBe('银行已确认本笔还款');
+  await click('升级为银行确认');
+  expect(host.querySelector('[role="status"]')?.textContent).toBe('银行已确认还清');
+  expect(ledger.repayments.map(row => row.evidenceType)).toEqual(['bank_confirmed', 'bank_confirmed']);
+});
+
+it('opens the correct card editor for missing schedules and rules and groups only same-bank cards for comparison', async () => {
+  const auto = { ...DEMO_DATA.cards[0], id: 'auto/card', cardName: '自动卡', tags: ['自动建卡'], last4: '8899',
+    billingDay: undefined, creditLimitCents: 0, annualFeeMonth: undefined, waiverRuleText: undefined, waiverManualProgress: undefined };
+  let ledger: LedgerData = { ...emptyLedger(), cards: [DEMO_DATA.cards[0], DEMO_DATA.cards[1], auto],
+    transactions: [{ ...DEMO_DATA.transactions[0], type: 'expense', cardId: auto.id, transactionDate: DEMO_TODAY }] };
+  vi.spyOn(IndexedDbRepository.prototype, 'load').mockImplementation(async () => ledger);
+  vi.spyOn(IndexedDbRepository.prototype, 'save').mockImplementation(async next => { ledger = next; });
+  await act(async () => root.render(<App key="repair-card" />));
+  await click('数据质量体检');
+  await click('对比同银行卡片');
+  const peers = host.querySelector('[aria-label="同银行卡片核对"]')!;
+  expect(peers.querySelectorAll('article')).toHaveLength(2);
+  expect(peers.textContent).toContain('自动卡');
+  expect(peers.textContent).toContain(DEMO_DATA.cards[0].cardName);
+  expect(peers.textContent).not.toContain(DEMO_DATA.cards[1].cardName);
+  await click('数据质量体检');
+  await click('补全年费规则');
+  expect(host.querySelector<HTMLInputElement>('[role="dialog"] input[placeholder="1008"]')?.value).toBe('8899');
+  await click('取消', host.querySelector('[role="dialog"]')!);
+  await act(async () => bell().click());
+  await click('自动卡 · 缺少账单日', document.querySelector('[role="dialog"]')!);
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('编辑卡片资料');
+  const billing = dialog.querySelector<HTMLInputElement>('input[max="31"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(billing, '15');
+    billing.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click('保存', dialog);
+  expect(ledger.cards[2].billingDay).toBe(15);
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  await click('数据质量体检');
+  expect(host.textContent).not.toContain('补全账期设置');
+});
+
+it('preselects pending categories and identifies only affected import batches from health checks', async () => {
+  const card = DEMO_DATA.cards[0];
+  const transactions = Array.from({ length: 21 }, (_, i): Transaction => ({ ...DEMO_DATA.transactions[0], id: `tx-${i}`,
+    type: 'expense', transactionDate: DEMO_TODAY, cardId: card.id, merchant: i < 5 ? '未命名商户' : `书店${i}`,
+    importBatchId: i < 5 ? 'bad' : 'clean', reviewStatus: 'auto_pass', categoryConfidence: i === 20 ? 'confirmed' : 'uncertain' }));
+  const ledger: LedgerData = { ...emptyLedger(), cards: [card], transactions, importBatches: ['bad', 'clean'].map(id => ({
+    id, status: 'active', sourceName: `${id}.csv`, createdAt: '2026-12-28T00:00:00Z', fingerprint: id,
+    transactionIds: transactions.filter(row => row.importBatchId === id).map(row => row.id),
+  })) };
+  vi.spyOn(IndexedDbRepository.prototype, 'load').mockResolvedValue(ledger);
+  await act(async () => root.render(<App key="repair-transactions" />));
+  await click('数据质量体检');
+  await click('核对导入列');
+  const affected = host.querySelector('[aria-label="商户缺失批次"]')!;
+  expect(affected.textContent).toContain('定位批次 · bad.csv');
+  expect(affected.textContent).not.toContain('clean.csv');
+  const batch = host.querySelector<HTMLElement>('#batch-bad')!;
+  batch.scrollIntoView = vi.fn();
+  await click('定位批次', affected);
+  expect(batch.scrollIntoView).toHaveBeenCalledOnce();
+  expect(batch.textContent).toContain('商户缺失');
+  expect(host.querySelector('#batch-clean')?.textContent).not.toContain('商户缺失');
+  await act(async () => host.querySelector<HTMLElement>('nav a[href="#/cards"]')!.click());
+  await click('数据质量体检');
+  await click('核对流水归类');
+  const table = host.querySelector('.ledger-table')!;
+  expect(host.querySelector<HTMLInputElement>('label input[type="checkbox"]')?.checked).toBe(true);
+  expect(table.querySelectorAll('tbody tr')).toHaveLength(20);
+  expect(table.textContent).not.toContain('书店20');
+  await click('清除筛选');
+  expect(host.querySelector('.ledger-table')?.textContent).toContain('书店20');
+});
+
 it('triages fees by amount and per-card interest, expands health and evidence, and preserves the complete register', async () => {
   const card = DEMO_DATA.cards[0];
   const tx = (id: string, type: Transaction['type'], amountCents: number, patch: Partial<Transaction> = {}): Transaction => ({
@@ -311,7 +461,7 @@ it('shows a lone reconciliation discrepancy as the same P0 action on the dashboa
   expect(link.getAttribute('href')).toBe(button('核对差额', focus).getAttribute('href'));
 });
 
-it('shares the task count across the bell, card center and dashboard and resolves tasks in place', async () => {
+it('shares the task count with the card center and keeps only the bell and focus panel on the dashboard', async () => {
   const count = generateTasks(DEMO_DATA, DEMO_TODAY).length;
   expect(bell().textContent).toBe(String(count));
   expect(button('财务待办', host).textContent).toContain(`${count} 项`);
@@ -327,8 +477,10 @@ it('shares the task count across the bell, card center and dashboard and resolve
   // The formal P0 replaces both the missing summary and its projection.
   expect(bell().textContent).toBe(String(count - 2));
   await act(async () => host.querySelector<HTMLElement>('[aria-label="财富总览"]')!.click());
-  expect(button('财务待办', host).textContent).toContain(`${count - 2} 项`);
-  await click('财务待办', host);
+  expect(bell().textContent).toBe(String(count - 2));
+  expect(host.querySelector('main')?.textContent).not.toContain('财务待办');
+  expect(host.querySelector('[aria-label="今日重点决策"]')?.textContent).toContain(`另有 ${count - 3} 项待处理`);
+  await act(async () => bell().click());
   expect(document.body.textContent).not.toContain('缺失账单');
   expect(document.querySelector('[role="dialog"] a[href*="statement=st-04"]')?.textContent).toMatch(/澄湖数码卡.*逾期.*¥99.00/);
   await click('晨光备用卡 · 对账差额');

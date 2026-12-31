@@ -29,7 +29,7 @@ export function Countdown({ days, projected, paid, badge }: {
     label = <NumberFlow value={value} prefix={prefix} suffix={suffix} format={{ useGrouping: false }}
       transformTiming={{ duration: 360, easing: 'ease-out' }} spinTiming={{ duration: 360, easing: 'ease-out' }} />;
   }
-  return badge ? <RepaymentBadge urgency={urgency}>{label}</RepaymentBadge> : <>{label}</>;
+  return badge ? <RepaymentBadge urgency={urgency}>{label}</RepaymentBadge> : <span className="whitespace-nowrap tabular-nums">{label}</span>;
 }
 
 export function PaymentFields() {
@@ -40,7 +40,7 @@ export function PaymentFields() {
       <Field label="扣款账户（可选）"><select className={inputClass} name="bankAccountId">
         <option value="">仅声明还款，不扣减账户余额</option><BankOptions />
       </select></Field>
-      <p className="text-xs leading-5 text-slate-500 sm:col-span-2">选择储蓄卡会同时记一笔账户划转。核实银行入账后，可在还款记录中升级原声明。</p>
+      <p className="text-xs font-medium leading-5 text-slate-500 sm:col-span-2">选择储蓄卡会同时记一笔账户划转。核实银行入账后，可在还款记录中升级原声明。</p>
     </>}
   </>;
 }
@@ -60,9 +60,9 @@ function receiptMessage(receipt: PaymentReceipt, format: (cents: number) => stri
 
 export function ReceiptLink({ receipt }: { receipt: PaymentReceipt }) {
   const { formatCents, text } = usePrivacy();
-  return <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-100 bg-white px-4 py-3 text-sm tabular-nums">
+  return <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm tabular-nums">
     <div><span className="mr-2 text-xs text-slate-500">{text(receipt.cardName)} · {receipt.period}</span>
-      <strong className="text-teal-800">{receiptMessage(receipt, formatCents)}</strong></div>
+      <strong className="font-semibold text-emerald-700">{receiptMessage(receipt, formatCents)}</strong></div>
     <Link className="font-semibold text-brand hover:underline" to={`/cards?tab=statements&statement=${encodeURIComponent(receipt.statementId)}`}>核对刚登记的还款 →</Link>
   </div>;
 }
@@ -74,7 +74,7 @@ export function BankBalanceFields({ quick = false }: { quick?: boolean }) {
     <Field label="银行快照剩余应还（可选）"><input className={inputClass} type={hidden ? 'password' : 'number'} inputMode="decimal"
       name="remaining" min="0" step="0.01" placeholder="银行显示的剩余余额" /></Field>
     <Field label="快照日期（可选）"><input className={inputClass} type="date" name="balanceAsOf" max={repository.today} /></Field>
-    <p className="text-xs text-slate-500 sm:col-span-2">银行提供剩余余额时，请同时填写快照日期。快照优先，已含导入还款。{quick && '本次还款日期须晚于快照日期。'}</p>
+    <p className="text-xs font-medium leading-5 text-slate-500 sm:col-span-2">银行提供剩余余额时，请同时填写快照日期。快照优先，已含导入还款。{quick && '本次还款日期须晚于快照日期。'}</p>
   </>;
 }
 
@@ -112,7 +112,7 @@ export function QuickRepayment({ card, bill, onPaid, prominent }: { card: Card; 
       dueDate: 'statement' in bill ? bill.statement.dueDate : bill.dueDate }));
   };
   const close = () => { if (!busy) setDraft(undefined); };
-  const trigger = <Button type="button" variant={prominent ? 'secondary' : 'soft'} className="shrink-0 whitespace-nowrap" onClick={open} aria-haspopup="dialog">
+  const trigger = <Button type="button" variant={prominent ? 'primary' : 'soft'} className="shrink-0 whitespace-nowrap" onClick={open} aria-haspopup="dialog">
     {'statement' in bill ? '登记还款' : '核对账单'}
   </Button>;
   if (!draft) return trigger;
@@ -152,10 +152,10 @@ export function QuickRepayment({ card, bill, onPaid, prominent }: { card: Card; 
         setError('');
         setDraft(previewDraft(ledger, cardId, today, target, readFields(event.currentTarget)));
       }}>
-        <div className="rounded-xl bg-slate-50 p-3 text-sm">
-          <p className="font-extrabold text-ink">{card.bankName} · {card.cardName} · {card.last4}</p>
-          <p className="mt-1 text-slate-600">{period} 账单 · {formal ? '剩余待还' : '预估待还'} {formatCents(amount)}</p>
-          {!!target.deductedRepaymentCents && <p className="mt-2 text-xs font-bold text-amber-800">
+        <div className="rounded-xl bg-slate-50 p-4 text-sm font-medium leading-6">
+          <p className="font-semibold text-ink">{card.bankName} · {card.cardName} · {card.last4}</p>
+          <p className="mt-1 tabular-nums text-slate-600">{period} 账单 · {formal ? '剩余待还' : '预估待还'} {formatCents(amount)}</p>
+          {!!target.deductedRepaymentCents && <p className="mt-2 text-xs font-semibold leading-5 text-amber-700">
             原始应还 {formatCents(target.originalDueCents)}，已抵扣导入还款 {formatCents(target.deductedRepaymentCents)}。本次只登记新增还款。</p>}
           <p className="mt-2 text-xs leading-5 text-slate-500">{formal ? '默认全额，可改为部分还款。账单总额保持不变。'
             : '请对照银行账单核对应还总额与到期日，确认后先建档再登记还款。'}仅登记已发生的还款，不发起转账。</p>
@@ -172,11 +172,11 @@ export function QuickRepayment({ card, bill, onPaid, prominent }: { card: Card; 
           <PaymentFields />
           <Field label="备注（可选）"><input name="note" className={inputClass} /></Field>
         </div>
-        {preview && <p aria-live="polite" className="rounded-xl bg-blue-50 p-3 font-bold text-blue-900">
+        {preview && <p aria-live="polite" className="rounded-xl bg-brand-soft p-3 font-semibold tabular-nums leading-6 text-brand">
           {!formal && <>登记前待还 {formatCents(preview.beforeCents)} · </>}
           {preview.isPartial ? '部分还款' : '全额还款'} · 本次 {formatCents(preview.amountCents)} · 登记后剩余待还 {formatCents(preview.remainingCents)}
         </p>}
-        {(error || problem) && <p role="alert" className="text-sm font-bold text-red-700">{text(error || problem || '')}</p>}
+        {(error || problem) && <p role="alert" className="text-sm font-semibold text-rose-700">{text(error || problem || '')}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" disabled={busy} onClick={close}>取消</Button>
           <Button type="submit" disabled={busy || !preview}>{busy ? '保存中…' : formal ? '确认登记还款' : '确认建档并登记'}</Button>
@@ -188,7 +188,7 @@ export function QuickRepayment({ card, bill, onPaid, prominent }: { card: Card; 
 
 function CumulativeDue({ row }: { row: RepaymentCard }) {
   const [, month, day] = row.openStatements[0].statement.dueDate.split('-');
-  return <span className="tabular-nums">共 {row.openStatements.length} 期累计待还 <AnimatedMoney cents={row.knownRemainingCents} className="font-bold text-ink" />（最近一期 {Number(month)}-{Number(day)} 到期）</span>;
+  return <span className="tabular-nums">共 {row.openStatements.length} 期累计待还 <AnimatedMoney cents={row.knownRemainingCents} className="font-semibold tracking-tight text-ink" />（最近一期 {Number(month)}-{Number(day)} 到期）</span>;
 }
 
 export function RepaymentBreakdown({ overview, primary = 'total' }: {
@@ -218,18 +218,18 @@ export function RepaymentLines({ row, actions, onPaid }: { row: RepaymentCard; a
   }
   const line = (bill: Bill, days: number | null) => {
     const formal = 'statement' in bill;
-    return <span className="flex flex-wrap items-center justify-between gap-2">
-      <span className="flex flex-wrap items-center gap-2">
+    return <span className="flex flex-wrap items-center justify-between gap-3">
+      <span className={cn('flex gap-2', actions ? 'flex-col items-start' : 'flex-wrap items-center')}>
         <Countdown badge days={days} projected={!formal} />
-        <span className="text-xs font-semibold text-slate-600">{formal ? openStatements.length > 1 ? '最近一期' : '正式待还' : '预估待核对'}
-          <strong className="ml-1 text-base font-extrabold tabular-nums text-ink"><AnimatedMoney cents={bill.remainingCents} /></strong>
+        <span className="text-xs font-medium text-slate-600">{formal ? openStatements.length > 1 ? '最近一期' : '正式待还' : '预估待核对'}
+          <strong className="ml-1.5 inline-block text-base font-semibold tabular-nums tracking-tight text-ink"><AnimatedMoney cents={bill.remainingCents} /></strong>
         </span>
       </span>
       {actions && <QuickRepayment card={card} bill={bill} onPaid={onPaid} />}
     </span>;
   };
-  return <span className="block space-y-2">
-    {openStatements.length > 1 && <span className="block text-xs leading-5 text-slate-600"><CumulativeDue row={row} /></span>}
+  return <span className="block space-y-3">
+    {openStatements.length > 1 && <span className="block text-xs font-medium leading-5 text-slate-600"><CumulativeDue row={row} /></span>}
     {first && line(first, formalDaysLeft)}
     {projectedStatement && line(projectedStatement, projectedDaysLeft)}
   </span>;
@@ -244,15 +244,15 @@ export function CardSnapshot({ card, row, onInspect, onPaid, attention }: {
   const headline = cardAnnualFeeHeadline(card, repository.today);
   const gap = card.status === 'active' && headline.status === 'action_needed';
   const identity = <><span className="min-w-0 break-words border-l-2 pl-2.5" style={{ borderColor: card.themeColor }}>
-    {card.bankName} · {card.cardName} <span className="whitespace-nowrap text-slate-500">· {card.last4}{card.status === 'archived' && ' · 已归档'}</span>
+    {card.bankName} · {card.cardName} <span className="whitespace-nowrap text-sm font-medium tabular-nums text-slate-500">· {card.last4}{card.status === 'archived' && ' · 已归档'}</span>
   </span><ChevronRight size={16} className="shrink-0 text-slate-400" /></>;
-  const identityStyle = 'flex w-full items-center justify-between gap-1 text-left text-sm font-extrabold text-ink hover:text-brand';
-  return <article className="card-snapshot flex min-w-0 flex-col rounded-2xl bg-white">
+  const identityStyle = 'flex w-full items-center justify-between gap-2 text-left text-[15px] font-semibold tracking-tight text-ink transition-colors hover:text-brand';
+  return <article className="surface card-snapshot flex min-w-0 flex-col gap-5 rounded-2xl p-5 sm:p-6">
     <h3>{onInspect ? <button type="button" className={identityStyle} onClick={onInspect} aria-haspopup="dialog">{identity}</button>
       : <Link className={identityStyle} to={`/cards?tab=statements&card=${encodeURIComponent(card.id)}`}>{identity}</Link>}</h3>
-    {row ? <RepaymentLines row={row} actions onPaid={onPaid} /> : <span className="text-xs text-slate-500">无待还账单</span>}
-    <div className="mt-auto flex flex-wrap justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
-      {gap ? <Link className="font-extrabold text-amber-800 hover:underline" to={`/cards?waiver=${encodeURIComponent(card.id)}`}>
+    {row ? <RepaymentLines row={row} actions onPaid={onPaid} /> : <span className="text-xs font-medium text-slate-500">无待还账单</span>}
+    <div className="mt-auto flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-4 text-xs leading-5">
+      {gap ? <Link className="font-semibold text-amber-700 hover:underline" to={`/cards?waiver=${encodeURIComponent(card.id)}`}>
         {text(headline.badge)} →</Link> : <span className="font-medium text-slate-500">{text(headline.badge)}</span>}
       {attention && <Link className="font-semibold text-brand hover:underline" to={attention.to}>{attention.label} →</Link>}
     </div>

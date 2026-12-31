@@ -3,51 +3,64 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #F5F6F8;
+  --bg-canvas: theme('colors.mist');
   --bg-surface: #FFFFFF;
-  --bg-navy: #101D2E;
-  --text-primary: #152334;
-  --text-secondary: #596779;
-  --brand-primary: #2157A5;
-  --accent-emerald: #087B68;
-  --accent-amber: #B36A12;
-  --accent-crimson: #BF3E45;
+  --bg-fog: #F3F7F5;
+  --bg-fog-active: #EBF3F0;
+  --border-subtle: theme('colors.slate.200');
+  --shadow-card: theme('boxShadow.card');
+  --text-primary: theme('colors.ink');
+  --text-secondary: theme('colors.slate.600');
+  --text-muted: theme('colors.slate.400');
+  --brand-primary: theme('colors.brand');
+  --brand-hover: theme('colors.brand-hover');
+  --brand-soft: theme('colors.brand-soft');
+  --focus-ring: rgba(15, 92, 77, 0.28);
+  --accent-crimson: theme('colors.rose.700');
+  --bg-crimson: theme('colors.rose.50');
+  --dot-crimson: theme('colors.rose.500');
+  --accent-amber: theme('colors.amber.700');
+  --bg-amber: theme('colors.amber.50');
+  --dot-amber: theme('colors.amber.500');
+  --accent-emerald: theme('colors.emerald.700');
+  --bg-emerald: theme('colors.emerald.50');
+  --dot-emerald: theme('colors.emerald.500');
+  --accent-neutral: theme('colors.slate.500');
+  --bg-neutral: theme('colors.slate.100');
+  --chart-neutral: theme('colors.slate.300');
   --accent-gold: #B89A62;
-  --border-subtle: #E5E9EF;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: "Inter", "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
   color: var(--text-primary);
   background: var(--bg-canvas);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
 
+@layer base {
+  b, strong { font-weight: 600; }
+  h1, h2, h3 { letter-spacing: -0.025em; }
+}
+
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; background: var(--bg-canvas); color: var(--text-primary); }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
-::selection { background: rgba(33, 87, 165, 0.16); }
+::selection { background: rgba(15, 92, 77, 0.16); }
 
 /* 统一柔和品牌焦点环，消除浏览器原生橙色矩形外框 */
 :focus { outline: none; }
 :focus-visible {
-  outline: 2px solid rgba(33, 87, 165, 0.38);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
-  border-radius: 8px;
 }
-
-.bg-mist { background-color: var(--bg-canvas); }
-.bg-navy { background-color: var(--bg-navy); }
-.text-navy { color: var(--bg-navy); }
-.text-ink { color: var(--text-primary); }
-.bg-brand { background-color: var(--brand-primary); }
-.text-brand { color: var(--brand-primary); }
-.border-brand { border-color: var(--brand-primary); }
-.bg-mint { background-color: var(--accent-emerald); }
 
 .surface {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 1px 2px rgba(16, 29, 46, 0.04);
+  box-shadow: var(--shadow-card);
 }
 
 /* 顶栏 5 大财富导航与工具栏 */
@@ -55,9 +68,17 @@ button { cursor: pointer; }
   position: sticky;
   top: 0;
   z-index: 40;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+/* 把毛玻璃放在独立底层，避免为移动端底栏和工具弹窗创建固定定位的包含块。 */
+.wealth-header::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: rgba(246, 247, 244, 0.86);
+  backdrop-filter: blur(16px);
 }
 
 .wealth-bar {
@@ -76,13 +97,13 @@ button { cursor: pointer; }
   gap: 10px;
   border-radius: 12px;
   padding: 6px 10px;
-  color: var(--bg-navy);
-  font-weight: 800;
+  color: var(--brand-primary);
+  font-weight: 700;
   transition: background-color 150ms ease;
 }
-.wealth-logo:hover { background: #F1F5F9; }
-.wealth-logo span { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; font-size: 15px; letter-spacing: -0.02em; }
-.wealth-logo small { font-size: 11px; font-weight: 600; color: var(--text-secondary); margin-top: 2px; }
+.wealth-logo:hover { background: var(--bg-fog-active); }
+.wealth-logo span { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.25; font-size: 16px; letter-spacing: -0.025em; }
+.wealth-logo small { font-size: 11px; font-weight: 500; letter-spacing: normal; color: var(--text-secondary); margin-top: 2px; }
 
 .book-menu {
   position: absolute;
@@ -95,7 +116,7 @@ button { cursor: pointer; }
   gap: 4px;
   border-radius: 14px;
   padding: 6px;
-  box-shadow: 0 12px 30px rgba(16, 29, 46, 0.12);
+  box-shadow: 0 12px 30px rgba(15, 24, 22, 0.1);
 }
 .book-menu button {
   display: flex;
@@ -108,8 +129,8 @@ button { cursor: pointer; }
   color: var(--text-primary);
   text-align: left;
 }
-.book-menu button:hover { background: #F1F5F9; }
-.book-menu button[aria-pressed="true"] { background: rgba(33, 87, 165, 0.1); color: var(--brand-primary); }
+.book-menu button:hover { background: var(--bg-fog); }
+.book-menu button[aria-pressed="true"] { background: var(--brand-soft); color: var(--brand-primary); }
 
 .wealth-nav {
   display: flex;
@@ -120,18 +141,20 @@ button { cursor: pointer; }
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  border-radius: 10px;
+  border-radius: 999px;
   padding: 8px 13px;
   font-size: 13.5px;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--text-secondary);
   white-space: nowrap;
+  transition: color 150ms ease, background-color 150ms ease;
 }
 .wealth-nav a small { display: none; }
-.wealth-nav a:hover { background: #F1F5F9; color: var(--text-primary); }
+.wealth-nav a:hover { background: var(--bg-fog-active); color: var(--brand-hover); }
 .wealth-nav a[aria-current="page"] {
-  background: var(--bg-navy);
-  color: #FFFFFF;
+  background: rgba(15, 92, 77, 0.08);
+  color: var(--brand-primary);
+  font-weight: 600;
 }
 
 .wealth-tools {
@@ -147,18 +170,31 @@ button { cursor: pointer; }
   height: 36px;
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
-  background: #FFFFFF;
+  background: var(--bg-surface);
   padding: 0 11px;
   font-size: 13px;
-  font-weight: 700;
-  color: var(--text-primary);
+  font-weight: 600;
+  color: var(--text-secondary);
   white-space: nowrap;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
 }
-.wealth-tool:hover { border-color: #CBD5E1; background: #F8FAFC; }
+.wealth-tool:hover { border-color: var(--focus-ring); background: var(--bg-fog); color: var(--brand-primary); }
 .wealth-tool[aria-pressed="true"] {
-  background: var(--bg-navy);
-  border-color: var(--bg-navy);
-  color: #FFFFFF;
+  background: var(--brand-primary);
+  border-color: var(--brand-primary);
+  color: var(--bg-surface);
+}
+.notification-count {
+  position: absolute;
+  right: -5px;
+  top: -6px;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--bg-surface);
+  border-radius: 999px;
+  color: var(--bg-surface);
+  font-size: 10px;
+  line-height: 16px;
 }
 
 .wealth-main {
@@ -175,7 +211,7 @@ button { cursor: pointer; }
   gap: 4px;
   border-radius: 12px;
   border: 1px solid var(--border-subtle);
-  background: #FFFFFF;
+  background: var(--bg-surface);
   padding: 4px;
   isolation: isolate;
 }
@@ -183,20 +219,101 @@ button { cursor: pointer; }
   border-radius: 9px;
   padding: 7px 14px;
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--text-secondary);
   white-space: nowrap;
   transition: color 150ms ease, background-color 150ms ease;
 }
-.section-tabs a:hover { color: var(--text-primary); background: #F8FAFC; }
-.section-tabs a[aria-current="page"] {
-  background: transparent;
-  color: #FFFFFF;
+.section-tabs a:hover { color: var(--brand-hover); background: var(--bg-fog); }
+.section-tabs a[aria-current="page"] { background: transparent; color: var(--bg-surface); }
+.section-tabs a[aria-current="page"] > [aria-hidden="true"] { background: var(--brand-primary); }
+
+/* 决策强调条、优先级与还款倒计时共用状态色。 */
+.today-focus, .repayment-status {
+  --status-text: var(--accent-neutral);
+  --status-bg: var(--bg-neutral);
+  --status-dot: var(--text-muted);
 }
-.section-tabs a[aria-current="page"]:hover {
-  background: transparent;
-  color: #FFFFFF;
+.today-focus[data-priority="P0"], .repayment-status[data-urgency="critical"] {
+  --status-text: var(--accent-crimson);
+  --status-bg: var(--bg-crimson);
+  --status-dot: var(--dot-crimson);
 }
+.today-focus:is([data-priority="P1"], [data-priority="coverage"]), .repayment-status[data-urgency="soon"] {
+  --status-text: var(--accent-amber);
+  --status-bg: var(--bg-amber);
+  --status-dot: var(--dot-amber);
+}
+.today-focus[data-priority="stable"], .repayment-status[data-urgency="safe"] {
+  --status-text: var(--accent-emerald);
+  --status-bg: var(--bg-emerald);
+  --status-dot: var(--dot-emerald);
+}
+.repayment-status[data-urgency="watch"] {
+  --status-text: var(--brand-primary);
+  --status-bg: var(--brand-soft);
+  --status-dot: var(--brand-primary);
+}
+.today-focus {
+  background: linear-gradient(135deg, #FFFFFF 0%, #F4F9F7 100%);
+  border-left: 4px solid var(--status-dot);
+}
+.decision-priority, .repayment-status {
+  color: var(--status-text);
+  background: var(--status-bg);
+}
+.repayment-status {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-size: .75rem;
+  font-weight: 600;
+}
+.repayment-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-dot);
+}
+
+.overview-numbers { background: var(--border-subtle); }
+.overview-numbers > a {
+  container-type: inline-size;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+.overview-numbers > a:is(:hover, :focus-visible) {
+  z-index: 1;
+  outline-offset: -2px;
+  background: var(--bg-fog);
+  box-shadow: 0 4px 16px -6px rgba(15, 92, 77, 0.12);
+}
+.overview-amount { font-size: clamp(.875rem, 12cqi, 1.625rem); line-height: 1.3; }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .overview-amount { transition: transform 180ms ease; }
+  .overview-numbers > a:hover .overview-amount { transform: translateY(-1px); }
+}
+.card-snapshot { transition: border-color 180ms ease; }
+.card-snapshot:is(:hover, :focus-within) { border-color: var(--focus-ring); }
+.quiet-cards {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--text-secondary);
+  font-size: .8125rem;
+  font-weight: 500;
+}
+.quiet-cards:is(:hover, :focus-visible) { background: var(--bg-fog); color: var(--brand-primary); border-color: var(--focus-ring); }
 
 @keyframes modal-backdrop-in {
   from { opacity: 0; }
@@ -221,9 +338,11 @@ button { cursor: pointer; }
   }
 }
 
+@media (max-width: 1159px) {
+  .wealth-tool span { display: none; }
+}
 @media (max-width: 1023px) {
   .wealth-bar { padding: 10px 14px; }
-  .wealth-tool span { display: none; }
   .wealth-nav {
     position: fixed;
     left: 0;
@@ -233,9 +352,9 @@ button { cursor: pointer; }
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     border-top: 1px solid var(--border-subtle);
-    background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(12px);
-    padding: 6px 8px;
+    background: rgba(246, 247, 244, 0.94);
+    backdrop-filter: blur(16px);
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
     gap: 4px;
   }
   .wealth-nav a {
@@ -245,7 +364,14 @@ button { cursor: pointer; }
     font-size: 11px;
   }
   .wealth-nav a span { display: none; }
-  .wealth-nav a small { display: block; font-size: 11px; font-weight: 700; }
+  .wealth-nav a small { display: block; font-size: 11px; font-weight: inherit; }
+}
+@media (max-width: 415px) {
+  .wealth-bar { padding-inline: 10px; gap: 6px; }
+  .wealth-logo { padding-inline: 0; gap: 5px; }
+  .wealth-tools { gap: 4px; }
+  .wealth-tool { width: 34px; padding: 0; }
+  .wealth-main { padding: 16px 12px 88px; }
 }
 
 .holding-table :is(th, td) { padding: 14px 8px; overflow-wrap: anywhere; }

@@ -168,7 +168,7 @@ function TicketAndMerchantPanels({ report }: { report: SpendingAnalysis }) {
       {report.bands.map(row => <div className="ticket-band" key={row.key}>
         <b>{bandNames[row.key]}</b>
         <div><Meter share={row.countShare} /><span>{row.count} 笔</span><b>{percent(row.countShare)}</b></div>
-        <div><Meter share={row.share} color="#0f9f82" /><span>{formatCents(row.amountCents)}</span><b>{percent(row.share)}</b></div>
+        <div><Meter share={row.share} color="var(--dot-emerald)" /><span>{formatCents(row.amountCents)}</span><b>{percent(row.share)}</b></div>
       </div>)}
     </CardSurface>
     <CardSurface className="insight-panel">

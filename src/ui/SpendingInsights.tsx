@@ -4,13 +4,16 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import {
   BENEFICIARY_LABELS, CATEGORIES, NATURE_LABELS, diagnoseSpending, spendingAccounts, type Beneficiary, type SpendingAnalysis,
 } from '../domain';
-import { cardLabel, Change, DistributionDonut, Meter, percent, tick } from './analyticsCharts';
+import { cardLabel, Change, chartPalette, DistributionDonut, Meter, percent, tick } from './analyticsCharts';
 import { usePrivacy } from './privacy';
 import { Badge, CardSurface, cn, TableWrap } from './components';
 import { useLedger } from './context';
 
-const natureColors = { essential: '#375ad0', recurring: '#129884', occasional: '#ee9752' };
-const memberColors = { self: '#4060d6', spouse: '#8560d1', child: '#12a585', elder: '#e57b5d', family: '#2099ca', social: '#ca558f' };
+const natureColors = { essential: chartPalette.pine, recurring: chartPalette.sage, occasional: chartPalette.sand };
+const memberColors = {
+  self: chartPalette.pine, spouse: chartPalette.sand, child: chartPalette.sage,
+  elder: chartPalette.terracotta, family: chartPalette.slate, social: chartPalette.bronze,
+};
 const tones = { 关注: 'amber', 建议: 'blue', 亮点: 'green' } as const;
 
 export function HealthBadge({ rating }: { rating: string }) {
@@ -68,7 +71,7 @@ export function NaturePanel({ report }: { report: SpendingAnalysis }) {
         <h3>{report.months.length === 1 ? '近 6 个月' : '本期月度'} · 刚性底线与偶然弹性</h3>
         <div className="mt-3 h-60"><ResponsiveContainer width="100%" height="100%">
           <BarChart data={series} margin={{ right: 8, top: 10 }}>
-            <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="#e5eaf3" />
+            <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="var(--border-subtle)" />
             <XAxis dataKey="month" tickFormatter={(value: string) => `${Number(value.slice(-2))}月`} tickLine={false} axisLine={false} tick={tick} />
             <YAxis tickFormatter={moneyTick} axisLine={false} tickLine={false} tick={tick} />
             <Tooltip content={({ active, payload }) => {

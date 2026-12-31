@@ -7,11 +7,15 @@ import { CATEGORIES, compareSpending, type Card, type Category, type SpendingAna
 import { usePrivacy } from './privacy';
 import { cn } from './components';
 
+export const chartPalette = {
+  pine: '#0F5C4D', slate: '#3B6E7C', sage: '#4E8A78', sand: '#C28B37',
+  terracotta: '#C66A4B', smoke: '#5B7387', moss: '#73936E', bronze: '#9B7E5E',
+} as const;
 export const colors: Record<Category, string> = {
-  餐饮: '#bc895b', 出行交通: '#087b68', 购物: '#2157a5', 住宿旅行: '#796f99',
-  订阅数码: '#507f9e', 医疗教育: '#60a697', 家庭人情: '#ae7b88', 其他: '#8493aa',
+  餐饮: chartPalette.sand, 出行交通: chartPalette.sage, 购物: chartPalette.pine, 住宿旅行: chartPalette.terracotta,
+  订阅数码: chartPalette.slate, 医疗教育: chartPalette.moss, 家庭人情: chartPalette.bronze, 其他: chartPalette.smoke,
 };
-const brand = '#2157a5';
+const brand = chartPalette.pine;
 export const percent = (share: number) => `${(share * 100).toFixed(1)}%`;
 type Instrument = Pick<Card, 'id' | 'cardName' | 'last4' | 'status' | 'themeColor'>;
 export const cardLabel = (card?: Instrument) => card ? `${card.cardName} · ${card.last4}${card.status === 'archived' ? '（归档）' : ''}` : '未知卡片';
@@ -52,7 +56,7 @@ function PointTooltip({ point }: { point: Point }) {
   </div>;
 }
 
-export const tick = { fill: '#73819a', fontSize: 11 };
+export const tick = { fill: 'var(--text-secondary)', fontSize: 11 };
 
 interface PlotProps {
   series: Point[]; stacked?: boolean; color?: string; onMonth?: (month: string) => void;
@@ -82,19 +86,19 @@ export function SpendingPlot({ series, stacked, color = brand, onMonth, width = 
       <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stopColor={color} stopOpacity={0.21} /><stop offset="100%" stopColor={color} stopOpacity={0.01} />
       </linearGradient></defs>
-      <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="#e5eaf3" />
+      <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="var(--border-subtle)" />
       <XAxis dataKey="key" axisLine={false} tickLine={false} tick={compactMonths ? { ...tick, fontSize: 10 } : tick}
         tickMargin={9} interval={daily ? dayStride - 1 : 0}
         tickFormatter={(key: string) => `${Number(key.slice(-2))}${daily ? '日' : compactMonths ? '' : '月'}`} />
       <YAxis yAxisId={0} type="number" scale="linear" domain={[0, 4 * step]} ticks={[0, step, 2 * step, 3 * step, 4 * step]}
         width={55} axisLine={false} tickLine={false} tick={tick} tickFormatter={moneyTick} allowDecimals={false} />
-      <Tooltip cursor={{ stroke: '#c4ccef', fill: '#eef1fc' }} wrapperStyle={{ zIndex: 5 }}
+      <Tooltip cursor={{ stroke: 'var(--chart-neutral)', fill: 'var(--bg-fog-active)' }} wrapperStyle={{ zIndex: 5 }}
         content={({ active, payload }) => active && payload?.[0] ? <PointTooltip point={payload[0].payload} /> : null} />
       {stacked ? CATEGORIES.map(name => <Bar key={name} dataKey={`composition.${name}`} stackId="large" fill={colors[name]} maxBarSize={32} animationDuration={350} />)
         : daily ? <Bar yAxisId={0} dataKey="amountCents" fill={color} radius={[5, 5, 0, 0]} maxBarSize={26} isAnimationActive={false} />
           : <Area type="monotone" dataKey="amountCents" stroke={color} strokeWidth={3} fill={`url(#${gradientId})`}
             dot={{ r: 3, fill: '#fff', strokeWidth: 2 }} activeDot={{ r: 5 }} animationDuration={400} />}
-      {compare && <Line yAxisId={0} dataKey="previousCents" type={daily ? 'linear' : 'monotone'} stroke="#93a4c5" strokeDasharray="5 5" strokeWidth={2}
+      {compare && <Line yAxisId={0} dataKey="previousCents" type={daily ? 'linear' : 'monotone'} stroke="var(--text-muted)" strokeDasharray="5 5" strokeWidth={2}
         dot={false} activeDot={{ r: 4 }} isAnimationActive={!daily} animationDuration={350} />}
     </ComposedChart>;
 }

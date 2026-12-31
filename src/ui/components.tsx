@@ -8,14 +8,29 @@ import { coverageLabel, feeLabel } from '../domain';
 
 export const cn = (...classes: Array<string | false | undefined>) => classes.filter(Boolean).join(' ');
 
-export function Button({ children, variant = 'primary', className, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'soft' | 'secondary' | 'ghost' | 'danger' }) {
-  const styles = { primary: 'bg-brand text-white hover:bg-brand/90 shadow-sm', soft: 'bg-brand/10 text-brand hover:bg-brand/15', secondary: 'border border-slate-200 bg-slate-50 text-ink hover:border-brand hover:text-brand', ghost: 'text-slate-600 hover:bg-slate-100', danger: 'bg-red-50 text-red-600 hover:bg-red-100' };
-  return <button className={cn('inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold transition-all duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100', styles[variant], className)} {...props}>{children}</button>;
+const buttonVariants = {
+  primary: 'bg-brand text-white shadow-sm hover:bg-brand-hover',
+  soft: 'bg-brand-soft text-brand hover:bg-brand/15 hover:text-brand-hover',
+  secondary: 'bg-white text-brand ring-1 ring-inset ring-brand/20 hover:bg-brand-soft hover:ring-brand/30',
+  ghost: 'text-slate-600 hover:bg-slate-100 hover:text-ink',
+  danger: 'bg-rose-50 text-rose-700 hover:bg-rose-100',
+};
+
+export function buttonClass(variant: keyof typeof buttonVariants) {
+  return cn('inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold transition duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100', buttonVariants[variant]);
 }
 
+export function Button({ children, variant = 'primary', className, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: keyof typeof buttonVariants }) {
+  return <button className={cn(buttonClass(variant), className)} {...props}>{children}</button>;
+}
+
+const tones = {
+  slate: 'bg-slate-100 text-slate-500', blue: 'bg-brand-soft text-brand', green: 'bg-emerald-50 text-emerald-700',
+  amber: 'bg-amber-50 text-amber-700', red: 'bg-rose-50 text-rose-700', purple: 'bg-slate-100 text-brand',
+};
+
 export function Badge({ children, tone = 'slate' }: { children: ReactNode; tone?: 'slate' | 'blue' | 'green' | 'amber' | 'red' | 'purple' }) {
-  const tones = { slate: 'bg-slate-100 text-slate-600', blue: 'bg-blue-50 text-blue-700', green: 'bg-emerald-50 text-emerald-700', amber: 'bg-amber-50 text-amber-700', red: 'bg-red-50 text-red-700', purple: 'bg-violet-50 text-violet-700' };
-  return <span className={cn('inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold', tones[tone])}>{children}</span>;
+  return <span className={cn('inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold', tones[tone])}>{children}</span>;
 }
 
 export function CardSurface({ children, className }: { children: ReactNode; className?: string }) {
@@ -23,7 +38,14 @@ export function CardSurface({ children, className }: { children: ReactNode; clas
 }
 
 export function SectionHeading({ eyebrow, title, description, action }: { eyebrow?: string; title: string; description?: string; action?: ReactNode }) {
-  return <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div><div className="mb-1 text-[11px] font-bold uppercase tracking-[.18em] text-brand">{eyebrow}</div><h2 className="text-xl font-extrabold tracking-tight text-ink">{title}</h2>{description && <p className="mt-1 text-sm text-slate-500">{description}</p>}</div>{action}</div>;
+  return <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+    <div>
+      <div className="mb-1 text-[11px] font-medium uppercase leading-5 tracking-[.16em] text-brand">{eyebrow}</div>
+      <h2 className="text-xl font-bold tracking-tight text-ink">{title}</h2>
+      {description && <p className="mt-1 text-sm font-medium leading-6 text-slate-600">{description}</p>}
+    </div>
+    {action}
+  </div>;
 }
 
 export function Modal({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
@@ -53,14 +75,14 @@ export function Modal({ title, onClose, children, wide = false }: { title: strin
         if (event.shiftKey && (event.target === first || event.target === panel.current)) { event.preventDefault(); last?.focus(); }
         if (!event.shiftKey && event.target === last) { event.preventDefault(); first?.focus(); }
       }} className={cn('modal-panel-enter max-h-[92vh] w-full overflow-auto rounded-2xl bg-white p-5 shadow-lg sm:p-6', wide ? 'max-w-3xl' : 'max-w-lg')}>
-      <div className="mb-5 flex items-center justify-between"><h3 id={heading} className="text-lg font-extrabold text-ink">{title}</h3>
+      <div className="mb-5 flex items-center justify-between"><h3 id={heading} className="text-lg font-semibold tracking-tight text-ink">{title}</h3>
         <button aria-label="关闭" onClick={onClose} className="rounded-lg p-2 text-slate-500 transition-colors duration-150 hover:bg-slate-100"><X size={19} /></button></div>{children}
     </div></div>;
 }
 
 export function Money({ cents, muted = false, positive = false }: { cents: number; muted?: boolean; positive?: boolean }) {
   const { formatCents } = usePrivacy();
-  return <span className={cn('font-extrabold tabular-nums', muted && 'text-slate-400', positive && cents > 0 && 'text-emerald-600')}>{formatCents(cents)}</span>;
+  return <span className={cn('font-semibold tabular-nums tracking-tight', muted && 'text-slate-400', positive && cents > 0 && 'text-emerald-700')}>{formatCents(cents)}</span>;
 }
 
 export function Progress({ value, color = 'bg-brand' }: { value: number; color?: string }) {
@@ -68,7 +90,7 @@ export function Progress({ value, color = 'bg-brand' }: { value: number; color?:
 }
 
 export function EmptyState({ icon: Icon = CircleHelp, title, detail }: { icon?: typeof CircleHelp; title: string; detail: string }) {
-  return <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 py-12 text-center"><Icon size={30} className="mb-3 text-slate-300" /><p className="font-bold text-slate-600">{title}</p><p className="mt-1 text-sm text-slate-400">{detail}</p></div>;
+  return <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 py-12 text-center"><Icon size={30} className="mb-3 text-slate-400" /><p className="font-semibold text-slate-600">{title}</p><p className="mt-1 text-sm font-medium leading-6 text-slate-500">{detail}</p></div>;
 }
 
 export function StatusBadge({ status }: { status: Transaction['reviewStatus'] }) {
@@ -137,22 +159,30 @@ export function AppShell({ children, booking, notifications, mode, onModeChange,
       </div>
     </header>
     <main className="wealth-main">
-      {syncing && <div className="mb-4 rounded-xl bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700">正在读取本地账本…</div>}
+      {syncing && <div className="mb-4 rounded-xl bg-brand-soft px-4 py-2 text-sm font-medium text-brand">正在读取本地账本…</div>}
       {children}
     </main>
   </div>;
 }
 
 export function KpiCard({ title, value, detail, icon: Icon, tone = 'blue', onClick }: { title: string; value: string; detail: string; icon: typeof ArrowUpRight; tone?: 'blue' | 'green' | 'amber' | 'red'; onClick?: () => void }) {
-  const colors = { blue: 'bg-blue-50 text-blue-600', green: 'bg-emerald-50 text-emerald-600', amber: 'bg-amber-50 text-amber-600', red: 'bg-red-50 text-red-600' };
-  return <button onClick={onClick} className="group w-full rounded-2xl border border-slate-200/80 bg-white p-5 text-left shadow-card transition hover:-translate-y-0.5 hover:shadow-lg"><div className="flex items-start justify-between"><div><p className="text-sm font-bold text-slate-500">{title}</p><p className="mt-3 text-2xl font-black tracking-tight text-ink">{value}</p></div><span className={cn('grid h-10 w-10 place-items-center rounded-xl', colors[tone])}><Icon size={19} /></span></div><p className="mt-3 text-xs font-medium text-slate-400">{detail}</p></button>;
+  return <button onClick={onClick} className="surface w-full rounded-2xl p-5 text-left transition hover:border-brand/20 motion-safe:hover:-translate-y-0.5">
+    <div className="flex items-start justify-between gap-2">
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-slate-600">{title}</p>
+        <p className="mt-3 break-words text-2xl font-bold tabular-nums tracking-tight text-ink">{value}</p>
+      </div>
+      <span className={cn('grid h-10 w-10 shrink-0 place-items-center rounded-xl', tones[tone])}><Icon size={19} /></span>
+    </div>
+    <p className="mt-3 text-xs font-medium leading-5 text-slate-500">{detail}</p>
+  </button>;
 }
 
 export function TableWrap({ children }: { children: ReactNode }) { return <div className="overflow-x-auto">{children}</div>; }
 
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   const { text } = usePrivacy();
-  return <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">{label}</span>{children}{hint && <span className="mt-1 block text-[11px] text-slate-400">{text(hint)}</span>}</label>;
+  return <label className="block"><span className="mb-1.5 block text-xs font-semibold text-slate-600">{label}</span>{children}{hint && <span className="mt-1 block text-[11px] font-medium leading-5 text-slate-500">{text(hint)}</span>}</label>;
 }
 
 export const inputClass = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-ink transition-colors placeholder:text-slate-400 focus:border-brand';
